@@ -12,6 +12,7 @@ const healthy: StatusInputs = {
   now,
   ai: { configured: true, name: "Anthropic", model: "claude-sonnet-5-5", local: false, keyProblem: null, test: { at: daysAgo(1), ok: true, seconds: 1.4, error: null } },
   documents: { paper: "A4", language: "English", tone: "Warm" },
+  prompts: { changed: 0, stale: 0 },
   scoring: { name: "Your AI model", problem: null, scoredThisMonth: 412 },
   jobs: { portals: [{ id: "JSEARCH", name: "JSearch", on: true, setupProblem: null }, { id: "ADZUNA", name: "Adzuna", on: true, setupProblem: null }, { id: "FREEHIRE", name: "FreeHire", on: false, setupProblem: null }], runs: [] },
   agent: { enabled: true, searches: 3, hour: 7, maxDrafts: 2, nextRun: "tomorrow, 07:00", lastRun: { at: daysAgo(1), failed: false, message: "Found 4." }, setupProblem: null },
@@ -46,7 +47,7 @@ describe("settingsStatus (E34-1)", () => {
   it("is all on when everything works, with a state, a meta and a note for each", () => {
     const status = settingsStatus(healthy);
     expect(Object.fromEntries(Object.entries(status).map(([id, section]) => [id, section.tone]))).toEqual({
-      ai: "on", documents: "on", scoring: "on", jobs: "on", agent: "on", google: "on", notifications: "on", connector: "off", data: "on", about: "on",
+      ai: "on", documents: "on", prompts: "on", scoring: "on", jobs: "on", agent: "on", google: "on", notifications: "on", connector: "off", data: "on", about: "on",
     });
     expect(status.ai).toMatchObject({ state: "Anthropic · claude-sonnet-5-5 · tested 1.4 s", meta: "Your profile leaves the server when it writes", note: "Anthropic · claude-sonnet-5-5" });
     expect(status.documents.state).toBe("A4 · English · warm tone");
@@ -56,6 +57,32 @@ describe("settingsStatus (E34-1)", () => {
     expect(status.google).toMatchObject({ state: "Gmail and Calendar as jane@example.com", meta: "Checked for replies today at 09:56" });
     expect(status.about.state).toBe("You have 1.15.0, the latest");
     expect(problemsBanner(status)).toBeNull();
+  });
+
+  it("says how many prompts are changed, and how many Dossier's own has moved on from (E39-3)", () => {
+    expect(settingsStatus(healthy).prompts).toMatchObject({ tone: "on", state: "Dossier's own guidance", note: "Dossier's own" });
+    expect(settingsStatus({ ...healthy, prompts: { changed: 1, stale: 0 } }).prompts).toMatchObject({ tone: "on", state: "1 prompt changed", meta: "The rest are Dossier's own", note: "1 changed" });
+    expect(settingsStatus({ ...healthy, prompts: { changed: 3, stale: 0 } }).prompts.state).toBe("3 prompts changed");
+    expect(settingsStatus({ ...healthy, prompts: { changed: 3, stale: 1 } }).prompts).toMatchObject({
+      tone: "on",
+      state: "3 prompts changed · Dossier's own text for one of them has changed since",
+      meta: "Yours is still used. See what's new, or restore it",
+      note: "3 changed · 1 to look at",
+    });
+    expect(settingsStatus({ ...healthy, prompts: { changed: 3, stale: 2 } }).prompts.state).toBe("3 prompts changed · Dossier's own text for 2 of them has changed since");
+    // A prompt that's changed is the user's choice, not something to fix.
+    expect(problemsBanner(settingsStatus({ ...healthy, prompts: { changed: 3, stale: 2 } }))).toBeNull();
+  });
+
+  it("doesn't say Scoring is on after its model couldn't be reached, until a score works again (E37-2)", () => {
+    const message = "Couldn't reach your Local model at http://localhost:11434. Check that Ollama or llama.cpp is running there, or pick another provider in Settings → AI provider.";
+    const status = settingsStatus({ ...healthy, scoring: { ...healthy.scoring, unreachable: { at: daysAgo(1), message } } });
+    expect(status.scoring).toMatchObject({ tone: "look", state: "Your AI model", meta: message, note: "Couldn't reach it", problem: { summary: "scoring couldn't reach its model", fix: "See scoring" } });
+    expect(problemsBanner(status)).not.toBeNull();
+    // Cleared, it's on again, with what it scored.
+    expect(settingsStatus({ ...healthy, scoring: { ...healthy.scoring, unreachable: null } }).scoring).toMatchObject({ tone: "on", meta: "412 postings scored this month" });
+    // A model that isn't set up says that first.
+    expect(settingsStatus({ ...healthy, scoring: { ...healthy.scoring, problem: "Choose an AI provider in Settings → AI provider first.", unreachable: { at: daysAgo(1), message } } }).scoring.note).toBe("Needs a look");
   });
 
   it("says nothing leaves a local model, and Off for what isn't set up", () => {

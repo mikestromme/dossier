@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { demoLetterUnits, demoProfile } from "@/lib/demo-profile";
 import { documentLabels } from "@/lib/document-labels";
 
-import { defaultFrame, isFrameUnit, isParagraph, letterDate, letterText, newFrame, withFrame, withoutPrivateParts } from "./letter-frame";
+import { contactFromText, defaultFrame, isFrameUnit, isParagraph, leftOutOf, letterDate, letterText, newFrame, withFrame, withoutLeftOut, withoutPrivateParts } from "./letter-frame";
 
 const { basics } = demoProfile();
 const context = { basics, company: "Ledgerly", location: "Amsterdam", date: new Date(Date.UTC(2026, 9, 3)), dateFormat: "DAY_MONTH_YEAR" as const };
@@ -17,13 +17,32 @@ describe("the letter's frame (E8-11)", () => {
       greeting: "Dear Ledgerly team,",
       signature: "Jane Doe",
     });
-    expect(defaultFrame({ ...context, basics: { ...basics, name: " ", email: "", phone: "", website: "", linkedin: "", city: "", country: "", address: "" }, company: "", location: "" })).toEqual({
+    expect(defaultFrame({ ...context, basics: { ...basics, name: " ", email: "", phone: "", links: [], city: "", country: "", address: "" }, company: "", location: "" })).toEqual({
       sender: "Your name",
       date: "3 October 2026",
       recipient: "Hiring team",
       greeting: "Dear hiring team,",
       signature: "Your name",
     });
+  });
+
+  it("writes the sender's links as addresses unless asked for what they're called (E36-2)", () => {
+    // As a letter that doesn't store its sender has always been drawn.
+    expect(defaultFrame(context).sender).toBe("Jane Doe\njane.doe@example.com · +31 6 1234 5678 · Rotterdam, Netherlands · example.com · linkedin.com/in/janedoe-example");
+    // A new letter whose resume shows labels: each link with what it's called and its address.
+    expect(defaultFrame({ ...context, links: "label" }).sender).toBe(
+      "Jane Doe\njane.doe@example.com · +31 6 1234 5678 · Rotterdam, Netherlands · [Website](example.com) · [LinkedIn](linkedin.com/in/janedoe-example)",
+    );
+    expect(newFrame({ ...context, lang: "en", links: "label" }).sender).toContain("[LinkedIn](linkedin.com/in/janedoe-example)");
+  });
+
+  it("reads a contact detail back from the sender's line", () => {
+    expect(contactFromText("[LinkedIn](linkedin.com/in/janedoe-example)")).toEqual({ text: "LinkedIn", href: "https://linkedin.com/in/janedoe-example", address: "linkedin.com/in/janedoe-example" });
+    expect(contactFromText(" jane.doe@example.com ")).toEqual({ text: "jane.doe@example.com", href: "mailto:jane.doe@example.com" });
+    expect(contactFromText("example.com")).toEqual({ text: "example.com", href: "https://example.com/" });
+    expect(contactFromText("Rotterdam, Netherlands")).toEqual({ text: "Rotterdam, Netherlands", href: null });
+    // Brackets around something that opens nothing are just text.
+    expect(contactFromText("[Portfolio](ask me)")).toEqual({ text: "[Portfolio](ask me)", href: null });
   });
 
   it("draws the parts the AI didn't write in the letter's language", () => {
@@ -98,5 +117,26 @@ describe("the letter as text (public issue 101)", () => {
     expect(text.startsWith("Dear Ledgerly team,\n\n")).toBe(true);
     expect(text.endsWith("\nJane Doe")).toBe(true);
     expect(text).not.toContain("jane.doe@example.com");
+  });
+});
+
+describe("parts left out of a letter (E36-8)", () => {
+  const frame = { sender: "Jane Doe", date: "28 September 2026", recipient: "Ledgerly", greeting: "Dear Ledgerly team,", signature: "Jane Doe" };
+
+  it("are the whole parts left out by hand, by id", () => {
+    expect(leftOutOf(null)).toEqual([]);
+    expect(
+      leftOutOf([
+        { kind: "unit", unit: { id: "date", label: "Date", text: "28 September 2026" }, index: 0, byHand: true },
+        { kind: "bullets", unitId: "experience:e1", label: "Northwind role", lines: ["One"] },
+        { kind: "unit", unit: { id: "paragraph:2", label: "Why me", text: "…" }, index: 1, byHand: true },
+      ]),
+    ).toEqual(["date", "paragraph:2"]);
+  });
+
+  it("aren't drawn from the profile either", () => {
+    const parts = withFrame([{ id: "paragraph:1", label: "Opening", text: "Hello." }], withoutLeftOut(frame, ["date", "greeting"]));
+    expect(parts.map((unit) => unit.id)).toEqual(["sender", "recipient", "paragraph:1", "signature"]);
+    expect(withoutLeftOut(frame, [])).toEqual(frame);
   });
 });

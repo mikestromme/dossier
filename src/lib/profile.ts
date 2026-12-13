@@ -67,25 +67,83 @@ export const BASICS_FIELDS = [
   "email",
   "phone",
   "dob",
-  "website",
   "address",
   "city",
   "country",
-  "linkedin",
   "summary",
 ] as const;
 export type BasicsField = (typeof BASICS_FIELDS)[number];
 
+/**
+ * A link in Basics (E36-1, public issues 87 and 140): what it's called, such
+ * as "LinkedIn", "GitHub" or "Portfolio", and where it goes, as typed.
+ */
+export type ProfileLink = { label: string; url: string };
+/** How many links Basics holds, and how long each part may be. */
+export const MAX_LINKS = 8;
+export const LINK_LABEL_MAX = 40;
+export const LINK_URL_MAX = 500;
+
+/** Sites whose links have a name of their own, by the end of their host. */
+const LINK_LABELS: readonly (readonly [string, string])[] = [
+  ["linkedin.com", "LinkedIn"],
+  ["github.com", "GitHub"],
+  ["gitlab.com", "GitLab"],
+  ["leetcode.com", "LeetCode"],
+  ["stackoverflow.com", "Stack Overflow"],
+  ["behance.net", "Behance"],
+  ["dribbble.com", "Dribbble"],
+  ["kaggle.com", "Kaggle"],
+  ["medium.com", "Medium"],
+  ["orcid.org", "ORCID"],
+  ["scholar.google.com", "Google Scholar"],
+  ["youtube.com", "YouTube"],
+  ["xing.com", "XING"],
+];
+
+/** What a link is called when the user hasn't said: the site's own name where it has one, or else "Website". */
+export function linkLabel(url: string): string {
+  const host = url.trim().replace(/^[a-z][a-z\d+.-]*:\/\//i, "").split(/[/?#]/)[0].toLowerCase().replace(/^www\./, "");
+  return LINK_LABELS.find(([site]) => host === site || host.endsWith(`.${site}`))?.[1] ?? "Website";
+}
+
+/**
+ * The links from what's stored: the list, or, in a profile from before 1.16
+ * (and a sent application's copy, or an older export), the Website and
+ * LinkedIn fields as its first two. Entries without an address are dropped.
+ */
+export function linksFrom(stored: unknown, before: { website?: unknown; linkedin?: unknown } = {}): ProfileLink[] {
+  let list: unknown = stored;
+  if (typeof stored === "string") {
+    try {
+      list = JSON.parse(stored);
+    } catch {
+      list = null;
+    }
+  }
+  if (Array.isArray(list)) {
+    return list
+      .flatMap((entry): ProfileLink[] => {
+        const { label, url } = (entry ?? {}) as { label?: unknown; url?: unknown };
+        if (typeof url !== "string" || !url.trim()) return [];
+        return [{ label: (typeof label === "string" && label.trim() ? label.trim() : linkLabel(url)).slice(0, LINK_LABEL_MAX), url: url.trim().slice(0, LINK_URL_MAX) }];
+      })
+      .slice(0, MAX_LINKS);
+  }
+  const old = (label: string, value: unknown): ProfileLink[] => (typeof value === "string" && value.trim() ? [{ label, url: value.trim() }] : []);
+  return [...old("Website", before.website), ...old("LinkedIn", before.linkedin)];
+}
+
 /** The Basics fields a profile needs (#216); the rest are optional, and the section count is "filled/6". */
 export const REQUIRED_BASICS = ["name", "headline", "email", "city", "country", "summary"] as const satisfies readonly BasicsField[];
 
-/** Whether a Basics field is optional: phone, date of birth, address, website and LinkedIn. */
+/** Whether a Basics field is optional: phone, date of birth and address. */
 export const isOptionalBasic = (field: BasicsField) => !(REQUIRED_BASICS as readonly BasicsField[]).includes(field);
 
 // The profile as the editor works with it: plain values (dates of birth as
 // "YYYY-MM-DD"), loaded by loadProfile() in src/lib/profile-data.ts.
 
-export type Basics = Record<BasicsField, string> & { showAge: boolean };
+export type Basics = Record<BasicsField, string> & { showAge: boolean; links: ProfileLink[] };
 
 // The basics are stored in the ProfileField table, one text row per filled-in
 // field: text as typed, the date of birth as "YYYY-MM-DD", showAge as "true".
@@ -97,20 +155,37 @@ export const isOwnBasic = (field: string) => (OWN_BASICS as readonly string[]).i
 /** The basics every profile shares. */
 const SHARED_BASICS = BASICS_FIELDS.filter((field) => !isOwnBasic(field)) as Exclude<BasicsField, (typeof OWN_BASICS)[number]>[];
 
-/** The keys in the ProfileField table. */
-export type ProfileKey = (typeof SHARED_BASICS)[number] | "showAge";
+/** The keys in the ProfileField table: the links are one row, as JSON. */
+export type ProfileKey = (typeof SHARED_BASICS)[number] | "showAge" | "links";
+/** The two link fields from before 1.16, which the links replace (E36-1). */
+type OldLinkKey = "website" | "linkedin";
 
 /** The basics from ProfileField rows, without the headline and summary; a missing key is empty, and keys it doesn't know are ignored. */
 export function basicsFromFields(rows: readonly { key: string; value: string }[]): Basics {
   const values = new Map(rows.map((row) => [row.key, row.value]));
   const basics = Object.fromEntries(BASICS_FIELDS.map((field) => [field, values.get(field) ?? ""]));
-  return { ...(basics as Record<BasicsField, string>), showAge: values.get("showAge") === "true" };
+  return {
+    ...(basics as Record<BasicsField, string>),
+    showAge: values.get("showAge") === "true",
+    links: linksFrom(values.get("links"), { website: values.get("website"), linkedin: values.get("linkedin") }),
+  };
 }
 
-/** The value to store for each shared key, or null for an empty one, whose row is removed. The headline and summary go on the profile. */
-export function fieldsFromBasics(basics: Basics): Record<ProfileKey, string | null> {
+/**
+ * The value to store for each shared key, or null for an empty one, whose row
+ * is removed. The headline and summary go on the profile. Saving the links
+ * removes the Website and LinkedIn rows from before 1.16: they're in the list.
+ */
+export function fieldsFromBasics(basics: Basics): Record<ProfileKey | OldLinkKey, string | null> {
   const fields = Object.fromEntries(SHARED_BASICS.map((field) => [field, basics[field] || null]));
-  return { ...(fields as Record<ProfileKey, string | null>), showAge: basics.showAge ? "true" : null };
+  const links = linksFrom(basics.links);
+  return {
+    ...(fields as Record<(typeof SHARED_BASICS)[number], string | null>),
+    showAge: basics.showAge ? "true" : null,
+    links: links.length > 0 ? JSON.stringify(links) : null,
+    website: null,
+    linkedin: null,
+  };
 }
 
 /** `group` is the group it's printed under on resumes, empty for none (#280). */

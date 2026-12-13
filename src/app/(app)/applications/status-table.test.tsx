@@ -35,6 +35,12 @@ describe("a status's own list (E29-2)", () => {
     expect(screen.getByRole("link", { name: "Finish draft for Later, Ledgerly" })).toHaveAttribute("href", "/applications/later");
   });
 
+  it("says a draft that's only tracked has no documents, and that what's next is to send it (E40-1)", () => {
+    render(<StatusTable status="DRAFT" onMove={vi.fn()} rows={[applicationRow("tracked", { status: "DRAFT", role: "Tracked", docs: { resume: false, letter: false }, tracked: true, match: null })]} />);
+    expect(cells(/^Tracked/)).toEqual(["TrackedLedgerly · Amsterdam · Hybrid", "–", "Not matched", "None, tracking only", "Mark as sent for Tracked, Ledgerly", "⋯"]);
+    expect(screen.getByRole("link", { name: "Mark as sent for Tracked, Ledgerly" })).toHaveAttribute("href", "/applications/tracked?start=mark-sent");
+  });
+
   it("shows when and how a sent one went out, how long it's been quiet, and a follow-up once it's due", () => {
     render(
       <StatusTable

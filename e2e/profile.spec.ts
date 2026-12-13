@@ -104,3 +104,41 @@ test("adds a project with its skills and shows it on the base resume (PRO-13)", 
   await expect(resume).toContainText("Churn predictor, github.com/jane/churn");
   await expect(resume).toContainText("Shipped a dashboard the support team uses daily");
 });
+
+// Links in Basics (E36-1, public issues 87 and 140): the demo profile's Website and LinkedIn are the
+// first two; one more is added, named after its site, and all three reach the base resume.
+test("lists the profile's links, adds one named after its site, and shows them on the base resume", async ({ page }) => {
+  await page.goto("/profile");
+  const links = page.getByRole("group", { name: "Links (optional)" });
+  await expect(links.getByLabel("Link 1: what it's called")).toHaveValue("Website");
+  await expect(links.getByLabel("Link 2: what it's called")).toHaveValue("LinkedIn");
+  await expect(links.getByLabel("Link 2: address")).toHaveValue("linkedin.com/in/janedoe-example");
+
+  await links.getByRole("button", { name: "Add a link" }).click();
+  await links.getByLabel("Link 3: address").fill("github.com/janedoe-example");
+  await links.getByLabel("Link 3: address").blur();
+  await expect(links.getByLabel("Link 3: what it's called")).toHaveValue("GitHub");
+  await expect(page.getByText("Saved just now")).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Links (optional)" }).getByLabel("Link 3: address")).toHaveValue("github.com/janedoe-example");
+  // On the resume each link shows as what it's called and opens its address (E36-2).
+  await page.goto("/resume");
+  const resume = page.getByRole("article", { name: "Resume" });
+  await expect(resume.getByRole("link", { name: "GitHub", exact: true })).toHaveAttribute("href", "https://github.com/janedoe-example");
+  await expect(resume.getByRole("link", { name: "jane.doe@example.com" })).toHaveAttribute("href", "mailto:jane.doe@example.com");
+  expect((await (await page.request.get("/api/pdf?doc=base")).body()).toString("latin1")).toContain("https://github.com/janedoe-example");
+
+  // Or as its short address, for job sites that read only the text: the Base resume's own choice, kept.
+  await page.getByRole("tab", { name: "Sections" }).click();
+  await page.getByRole("radiogroup", { name: "Show links as" }).getByRole("radio", { name: "Short address" }).click();
+  await expect(resume.getByRole("link", { name: "github.com/janedoe-example", exact: true })).toHaveAttribute("href", "https://github.com/janedoe-example");
+  await expect(resume.getByRole("link", { name: "GitHub", exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("article", { name: "Resume" }).getByRole("link", { name: "linkedin.com/in/janedoe-example" })).toBeVisible();
+
+  // Back to labels, for the specs after this one.
+  await page.getByRole("tab", { name: "Sections" }).click();
+  await page.getByRole("radiogroup", { name: "Show links as" }).getByRole("radio", { name: "Label" }).click();
+  await expect(page.getByRole("article", { name: "Resume" }).getByRole("link", { name: "LinkedIn", exact: true })).toBeVisible();
+});

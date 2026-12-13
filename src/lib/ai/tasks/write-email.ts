@@ -11,20 +11,23 @@ import { guardSources, guardUnits } from "../fact-guard";
 import {
   applicationFacts,
   candidateFacts,
-  CREATIVITY,
+  creativityRule,
+  guidance,
+  houseStyle,
   jobForPrompt,
   languageRule,
-  NO_EM_DASHES,
   postingForPrompt,
   profileForPrompt,
   system,
+  toneRule,
   truthfulness,
   UNTRUSTED_POSTING,
   type Task,
+  writtenWith,
 } from "./prompt-parts";
 import { withoutFrame } from "./write-cover-letter";
 
-const WRITE_EMAIL_VERSION = "write-email@2";
+const WRITE_EMAIL_VERSION = "write-email@3";
 
 const answerSchema = z.object({
   contactName: z.string().nullable(),
@@ -35,12 +38,13 @@ const answerSchema = z.object({
   signOff: z.string(),
 });
 
-const INSTRUCTIONS = `You write the email a candidate sends their job application with, as JSON. The resume and the cover letter are attached to it, so the email doesn't repeat them: it's a short, friendly note that gets them opened.
+// The format (E39-1): what the answer holds. What the email is for, its subject and its length are the prompt's guidance.
+export const WRITE_EMAIL_FORMAT = `You write the email a candidate sends their job application with, as JSON. The resume and the cover letter are attached to it.
 
 - contactName and contactEmail: the person and the email address the posting says to send applications to, exactly as the posting writes them. Use null for anything the posting doesn't give; never guess an address.
-- subject: a clear subject line with the role and the candidate's name, e.g. "Application: Senior Product Designer, Jane Doe". If the posting asks for a reference number or a particular subject line, use that.
+- subject: the subject line. If the posting asks for a reference number or a particular subject line, use that.
 - greeting: the salutation, usual for an email in its language, with its punctuation: the contact person by name when the posting names one, else the hiring team, e.g. "Dear Ledgerly team,".
-- paragraphs: two or three short paragraphs, about 80–150 words together: the role the candidate is applying for, the one or two things that make them a strong fit for it (not a summary of the resume or the letter), that the resume and cover letter are attached, and that they'd be glad to talk. No greeting, sign-off or name in them: those are separate.
+- paragraphs: the email's paragraphs. No greeting, sign-off or name in them: those are separate.
 - signOff: the closing line before the name, matching the tone, with its punctuation (e.g. "Warm regards,").
 - The candidate's name is added after the sign-off; don't write it.`;
 
@@ -64,18 +68,20 @@ export type EmailInput = {
  * posting doesn't contain is never used, so the recipient may be empty.
  */
 export const writeEmail: Task<EmailInput, Unit[]> = async (provider, { profile, extracted, match, tone, facts, posting, letter }, options) => {
+  const instructions = system(
+    WRITE_EMAIL_FORMAT,
+    guidance("write-email", options),
+    toneRule(tone, options),
+    truthfulness(options.strict),
+    candidateFacts(profile, facts),
+    creativityRule(options),
+    languageRule(options.language),
+    UNTRUSTED_POSTING,
+    houseStyle(options),
+  );
   const answer = await provider.complete({
     task: "write-email",
-    system: system(
-      INSTRUCTIONS,
-      `Tone: ${TONES[tone].label}. ${TONES[tone].description}`,
-      truthfulness(options.strict),
-      candidateFacts(profile, facts),
-      CREATIVITY[options.creativity],
-      languageRule(options.language),
-      UNTRUSTED_POSTING,
-      NO_EM_DASHES,
-    ),
+    system: instructions,
     messages: [
       {
         role: "user",
@@ -110,7 +116,7 @@ export const writeEmail: Task<EmailInput, Unit[]> = async (provider, { profile, 
   return {
     // The recipient comes from the posting; the subject and message are checked like the letter's paragraphs.
     data: [to, ...(options.strict ? guardUnits(written, guardSources(profile, extracted, posting, facts)) : written)],
-    promptVersion: WRITE_EMAIL_VERSION,
+    promptVersion: writtenWith(WRITE_EMAIL_VERSION, instructions, options),
   };
 };
 

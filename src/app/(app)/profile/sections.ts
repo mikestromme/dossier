@@ -1,5 +1,5 @@
-import type { CustomSection } from "@/lib/profile";
-import { customKey, DEFAULT_SECTION_LAYOUT, profileRows } from "@/lib/resume-sections";
+import type { CustomSection, ProfileData } from "@/lib/profile";
+import { customKey, DEFAULT_SECTION_LAYOUT, profileRows, sectionOfUnit } from "@/lib/resume-sections";
 
 /**
  * The profile's sections, in the order they start in. Each one that goes on a
@@ -125,6 +125,17 @@ export function sectionFromParam(value: string | string[] | undefined, customSec
 
 /** A section of the Profile page, of a given profile (E24-2) or of the one last opened. */
 export const sectionHref = (id: ProfilePage, profileId?: string) => `/profile?section=${id}${profileId ? `&profile=${profileId}` : ""}`;
+
+/**
+ * Where a part of a resume is edited in the profile (E36-11): its section,
+ * with the entry it belongs to open when it has one. The header's name and
+ * contact details are in Basics; a part the profile no longer has goes there too.
+ */
+export function partHref(part: string, profile: ProfileData, profileId?: string): string {
+  const section = part === "header" || part === "contact" ? "basics" : (sectionOfUnit(part, profile) ?? "basics");
+  const entry = section !== "basics" && part.includes(":") && !part.startsWith("custom-inline:") ? part.slice(part.indexOf(":") + 1) : null;
+  return `${sectionHref(section as ProfilePage, profileId)}${entry ? `&entry=${encodeURIComponent(entry)}` : ""}`;
+}
 
 /** Sections every profile shares (E33-1): the nav tags them "All profiles". */
 export const SHARED_SECTIONS: ReadonlySet<string> = new Set(["basics", "languages", "facts"]);

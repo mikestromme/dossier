@@ -30,6 +30,7 @@ const card = (id: string, score: number, extra: Partial<AgentCandidateView> = {}
   source: "JSEARCH",
   url: `https://jobs.example/${id}`,
   coverage: { hit: Math.round(score / 20), total: 5, mustMissing: 0 },
+  estimate: null,
   description: `The whole posting ${id}.`,
   reasons: [`Reason for ${id}`],
   redFlags: [],

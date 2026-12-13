@@ -55,6 +55,7 @@ export default async function WelcomePage({ searchParams }: PageProps<"/welcome"
             <p className="mt-3">
               Each step says where to go, what to click and what to copy back here. You can skip any of them and come back later from Settings.
             </p>
+            <p className="mt-3">Only want to keep track of your applications? Skip the AI: adding them, the board and the dashboard work without one.</p>
           </>
         }
       >
@@ -125,7 +126,7 @@ export default async function WelcomePage({ searchParams }: PageProps<"/welcome"
         step="ai"
         title="Choose an AI"
         complete={usable}
-        lead="It reads job postings and writes your resumes and cover letters. Pick what matters most to you, and the guide shows you where to go, what to click and what to copy back here."
+        lead="It reads job postings and writes your resumes and cover letters. Pick what matters most to you, and the guide shows you where to go, what to click and what to copy back here. Only want to keep track of applications? Skip this step: that works without one, and you can add one later in Settings."
       >
         <AiStep
           current={{

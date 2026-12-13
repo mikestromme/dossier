@@ -8,6 +8,8 @@ import { fillPosting, resetData } from "./support";
 test.beforeAll(resetData);
 
 test("restores the first draft after a change from the chat", async ({ page }) => {
+  // The history panel fades in: without motion, the accessibility check sees its colours as they end up.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/new?fresh=1");
   await fillPosting(page, "Ledgerly: Senior Product Designer, Payments\n- Strong prototyping skills in Figma\n- 5+ years of product design");
   await page.getByRole("button", { name: "Read the posting" }).click();

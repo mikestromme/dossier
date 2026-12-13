@@ -9,7 +9,7 @@ import { summaryText, tailoringSummary } from "@/lib/ai/tailoring-summary";
 import { loadTaskOptions } from "@/lib/ai/task-options";
 import { tailorResume, writeCoverLetter } from "@/lib/ai/tasks";
 import { calendarDay } from "@/lib/application-documents";
-import { extractedOf, matchSchema, unitsSchema, type Extracted, type Unit } from "@/lib/application-data";
+import { extractedOf, matchSchema, trimmedSchema, unitsSchema, type Extracted, type Trimmed, type Unit } from "@/lib/application-data";
 import { documentLabels } from "@/lib/document-labels";
 import { documentLanguage } from "@/lib/document-language";
 import { saveVersion } from "@/lib/document-versions";
@@ -18,7 +18,8 @@ import { emit } from "@/lib/notifications/notify";
 import { prisma } from "@/lib/prisma";
 import { loadFactTexts, loadProfile } from "@/lib/profile-data";
 import { loadProfileSettings } from "@/lib/profiles";
-import { withoutSectionsOff } from "@/lib/resume-sections";
+import { chooseForResume } from "@/lib/resume-choice";
+import { linksAs, withoutSectionsOff } from "@/lib/resume-sections";
 import { DOCUMENTS_TO_WRITE } from "@/lib/settings";
 import { loadSettings } from "@/lib/settings-data";
 
@@ -43,12 +44,13 @@ function corrected(application: Parameters<typeof extractedOf>[0] & { deadline: 
   };
 }
 
-/** Saves a document the first time it's written; one already there (a retry) stays. */
-async function saveDocument(applicationId: string, kind: DocumentKind, units: Unit[], writtenWith: string, themeId: string | null): Promise<void> {
+/** Saves a document the first time it's written, with what tailoring left out of it; one already there (a retry) stays. */
+async function saveDocument(applicationId: string, kind: DocumentKind, units: Unit[], writtenWith: string, themeId: string | null, trimmed: Trimmed = []): Promise<void> {
   try {
     await prisma.$transaction(async (tx) => {
-      const document = await tx.document.create({ data: { applicationId, kind, units, themeId, writtenWith } });
-      await saveVersion(tx, document.id, units, { cause: VersionCause.WRITTEN });
+      const document = await tx.document.create({ data: { applicationId, kind, units, themeId, writtenWith, ...(trimmed.length > 0 ? { trimmed } : {}) } });
+      // The first version knows what was left out, so going back to it brings that back too.
+      await saveVersion(tx, document.id, units, { cause: VersionCause.WRITTEN, writtenWith }, trimmed.length > 0 ? { trimmed } : undefined);
     });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return;
@@ -73,7 +75,7 @@ export const writeApplicationJob = defineJob({
   result: z.object({ applicationId: z.string() }),
   async run({ applicationId, write }, { step, signal }) {
     await step(WRITE_APPLICATION_STEPS[0]);
-    const application = await prisma.application.findUniqueOrThrow({ where: { id: applicationId }, include: { documents: { select: { kind: true, units: true } } } });
+    const application = await prisma.application.findUniqueOrThrow({ where: { id: applicationId }, include: { documents: { select: { kind: true, units: true, trimmed: true } } } });
     const [provider, options, settings, fullProfile, own, facts] = await Promise.all([
       getAiProvider(),
       loadTaskOptions(),
@@ -91,6 +93,8 @@ export const writeApplicationJob = defineJob({
     const match = parsed.success ? parsed.data : { items: [] };
     const posting = application.postingText;
     const taskOptions = { ...options, language: application.language || options.language, signal };
+    // Which projects and section items go on this resume (E36-13): the most relevant to the posting, up to the profile's caps.
+    const choice = chooseForResume(profile, { extracted, match, posting }, { projects: own.projectsOnResume, items: own.sectionItemsOnResume });
     // On a retry, what was written before stays.
     const before = (kind: DocumentKind) => {
       const document = application.documents.find((entry) => entry.kind === kind);
@@ -100,14 +104,19 @@ export const writeApplicationJob = defineJob({
     const has = (kind: DocumentKind) => application.documents.some((document) => document.kind === kind);
     let resume: Unit[] = before(DocumentKind.RESUME) ?? [];
     let letter: Unit[] = before(DocumentKind.COVER_LETTER) ?? [];
+    // What a resume written before left out, for the opening message.
+    const leftOutBefore = trimmedSchema.safeParse(application.documents.find((entry) => entry.kind === DocumentKind.RESUME)?.trimmed);
+    let leftOut: Trimmed = leftOutBefore.success ? leftOutBefore.data : [];
 
     if (write !== "letter") {
       await step(WRITE_APPLICATION_STEPS[2]);
       if (!has(DocumentKind.RESUME)) {
         // Skills in the user's own order once they set one (public issue 62).
-        const written = await tailorResume(provider, { profile, extracted, match, facts, posting, keepSkillOrder: own.skillOrder === "manual" }, taskOptions);
+        // The model writes only about what was chosen; the letter below still draws on the whole profile.
+        const written = await tailorResume(provider, { profile: choice.profile, extracted, match, facts, posting, keepSkillOrder: own.skillOrder === "manual" }, taskOptions);
         resume = written.data;
-        await saveDocument(applicationId, DocumentKind.RESUME, resume, written.promptVersion, own.baseThemeId);
+        leftOut = choice.trimmed;
+        await saveDocument(applicationId, DocumentKind.RESUME, resume, written.promptVersion, own.baseThemeId, leftOut);
       }
     }
 
@@ -126,6 +135,7 @@ export const writeApplicationJob = defineJob({
             dateFormat: settings.dateFormat,
             lang: documentLanguage(application.language, written.data.map((unit) => unit.text).join(" ")).lang,
             labels: documentLabels(application.language),
+            links: linksAs(own.resumeSections),
           }),
         );
         await saveDocument(applicationId, DocumentKind.COVER_LETTER, letter, written.promptVersion, own.baseThemeId);
@@ -141,6 +151,7 @@ export const writeApplicationJob = defineJob({
       match,
       resume,
       letter,
+      leftOut,
       tone: application.tone,
       note: facts[0] ?? "",
       references: !settings.includeRefs ? "setting-off" : extracted.asksForReferences ? "included" : "not-asked",

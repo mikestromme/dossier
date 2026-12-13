@@ -7,9 +7,11 @@ import { createTestClient, resetDatabase, TEST_PROFILE_ID } from "@/test/db";
 import { seedBuiltIns } from "../../prisma/seed/built-ins";
 
 import { loadDocuments } from "./application-documents";
-import { freezeSentApplications, frozenCopySchema, profileOfApplication, readFrozenCopy, withSectionFromProfile } from "./frozen-copy";
+import { changeOwnCopy, freezeSentApplications, frozenCopySchema, keepSentLinksAsAddresses, profileOfApplication, readFrozenCopy, restoreOwnCopy, sentWith, withSectionFromProfile, type CopiedProfile } from "./frozen-copy";
+import { HEADER_PART, partKey } from "./own-parts";
 import type { ProfileData } from "./profile";
 import { loadProfile } from "./profile-data";
+import { saveProfileSettings } from "./profiles";
 import { applyStatusChange, undoStatusChange } from "./status-changes";
 
 const db = vi.hoisted(() => ({ client: undefined as ReturnType<typeof createTestClient> | undefined }));
@@ -75,8 +77,8 @@ describe("the first send (#299)", () => {
     });
     await prisma().document.updateMany({ where: { applicationId: id }, data: { themeId: "modern" } });
 
-    const { profile, settings, resume, sections, sent } = await loadDocuments(id);
-    expect(sent).toBe(true);
+    const { profile, settings, resume, sections, ownCopy } = await loadDocuments(id);
+    expect(ownCopy).toBe("sent");
     expect(profile.basics.name).toBe("Jane");
     expect(profile.experience[0]).toMatchObject({ role: "Designer", company: "Northwind" });
     expect(settings.paper).toBe("A4");
@@ -94,8 +96,8 @@ describe("the first send (#299)", () => {
   it("leaves a draft following the profile", async () => {
     const id = await draft();
     await prisma().experience.update({ where: { id: "e1" }, data: { role: "Changed" } });
-    const { profile, sent } = await loadDocuments(id);
-    expect(sent).toBe(false);
+    const { profile, ownCopy } = await loadDocuments(id);
+    expect(ownCopy).toBeNull();
     expect(profile.experience[0].role).toBe("Changed");
   });
 
@@ -157,6 +159,196 @@ describe("the first send (#299)", () => {
   });
 });
 
+describe("a copy from the first change by hand (E36-4)", () => {
+  /** The first role's title, changed on the application. */
+  const retitle = (role: string) => (profile: CopiedProfile) => ({ ...profile, experience: profile.experience.map((entry) => (entry.id === "e1" ? { ...entry, role } : entry)) });
+  /** A change that has to be made. */
+  const changed = async (...args: Parameters<typeof changeOwnCopy>) => {
+    const change = await changeOwnCopy(...args);
+    if (change.outcome !== "changed") throw new Error(`not changed: ${change.outcome}`);
+    return change;
+  };
+  const added = { id: "own-1", role: "Mentor", company: "Design Guild", location: "", descriptor: "", volunteering: false, bullets: "", skillIds: [], startYear: 2023, startMonth: null, endYear: null, endMonth: null, current: true };
+
+  it("is taken from the profile as it is then, and the resume is drawn from it from then on", async () => {
+    const id = await draft();
+    const change = await changed(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    expect(change.before).toMatchObject({ own: false, edited: [], added: [] });
+    expect(change.before.profile.experience[0].role).toBe("Designer");
+
+    const shown = await loadDocuments(id);
+    expect(shown.ownCopy).toBe("edited");
+    expect(shown.profile.experience[0]).toMatchObject({ role: "Lead Designer", company: "Northwind" });
+    expect(readFrozenCopy((await frozenOf(id)).frozen)).toMatchObject({ edited: ["experience:e1"], added: [] });
+
+    // A later change to the profile doesn't reach it.
+    await prisma().experience.update({ where: { id: "e1" }, data: { company: "Elsewhere" } });
+    await prisma().profileField.update({ where: { key: "name" }, data: { value: "Changed" } });
+    const later = await loadDocuments(id);
+    expect(later.profile.experience[0]).toMatchObject({ role: "Lead Designer", company: "Northwind" });
+    expect(later.profile.basics.name).toBe("Jane");
+    // The AI writes from it too.
+    expect((await profileOfApplication((await frozenOf(id)).frozen)).experience[0].role).toBe("Lead Designer");
+  });
+
+  it("takes no copy for a change that changes nothing", async () => {
+    const id = await draft();
+    expect(await changeOwnCopy(id, () => null, { edited: [partKey.role("e1")] })).toEqual({ outcome: "unchanged" });
+    expect((await frozenOf(id)).frozen).toBeNull();
+  });
+
+  it("can be made with other writes, in their transaction", async () => {
+    const id = await draft();
+    await expect(
+      prisma().$transaction(async (tx) => {
+        await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] }, tx);
+        throw new Error("the other write failed");
+      }),
+    ).rejects.toThrow("the other write failed");
+    expect((await frozenOf(id)).frozen).toBeNull();
+  });
+
+  it("keeps what a sent application was sent with first, when it has no copy yet", async () => {
+    const id = await draft("SENT", new Date("2026-10-01T09:00:00Z"));
+    const change = await changed(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    expect(change.before).toMatchObject({ own: true, edited: [] });
+    const { frozen, sections } = await frozenOf(id);
+    expect(sentWith(readFrozenCopy(frozen))).toMatchObject({ paper: "A4", followedBase: true });
+    expect(sections).not.toBeNull();
+    expect((await loadDocuments(id)).ownCopy).toBe("sent");
+    // Putting the change back leaves it as sent.
+    await restoreOwnCopy(id, change.before);
+    expect(readFrozenCopy((await frozenOf(id)).frozen)).toMatchObject({ edited: [], paper: "A4", profile: { experience: [{ role: "Designer" }] } });
+  });
+
+  it("never writes to the profile", async () => {
+    const id = await draft();
+    await changeOwnCopy(id, (profile) => ({ ...retitle("Lead Designer")(profile), basics: { ...profile.basics, name: "Jane A. Doe" }, experience: [...retitle("Lead Designer")(profile).experience, added] }), { edited: [HEADER_PART, partKey.role("e1")], added: [partKey.role("own-1")] });
+    expect(await prisma().experience.findMany({ select: { id: true, role: true } })).toEqual([{ id: "e1", role: "Designer" }]);
+    expect((await loadProfile()).basics.name).toBe("Jane");
+  });
+
+  it("holds an entry and a section the profile doesn't have, and says which parts are its own", async () => {
+    const id = await draft();
+    const section = { id: "own-s", title: "Talks", format: "LINES" as const, countsAs: "EXTRA_ACTIVITIES" as const, items: [{ id: "own-i", title: "Designing for dispatchers", subtitle: "", details: "", link: "", onResumes: true, startYear: null, startMonth: null, endYear: null, endMonth: null, current: false }] };
+    await changeOwnCopy(id, (profile) => ({ ...profile, experience: [...profile.experience, added] }), { added: [partKey.role("own-1")] });
+    await changeOwnCopy(id, (profile) => ({ ...profile, customSections: [...profile.customSections, section] }), { added: [partKey.section("own-s"), partKey.item("own-i")] });
+    await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    // Marked once, however often it's changed.
+    await changeOwnCopy(id, retitle("Principal Designer"), { edited: [partKey.role("e1")] });
+
+    const copy = readFrozenCopy((await frozenOf(id)).frozen);
+    expect(copy).toMatchObject({ edited: ["experience:e1"], added: ["experience:own-1", "custom:own-s", "custom-item:own-i"] });
+    const { profile } = await loadDocuments(id);
+    expect(profile.experience.map((entry) => entry.role)).toEqual(["Principal Designer", "Mentor"]);
+    expect(profile.customSections).toEqual([section]);
+  });
+
+  it("leaves the theme, the settings and the sections live until it's sent", async () => {
+    const id = await draft();
+    await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    await prisma().setting.createMany({
+      data: [
+        { key: "paper", value: "LETTER" },
+        { key: "entrySkills", value: "false" },
+      ],
+    });
+    await saveProfileSettings(TEST_PROFILE_ID, { resumeSections: { order: ["skills"], off: ["projects"] } }, prisma());
+    await prisma().document.updateMany({ where: { applicationId: id }, data: { themeId: "modern" } });
+    const { settings, resume, sections, entrySkills } = await loadDocuments(id);
+    expect(settings.paper).toBe("LETTER");
+    expect(entrySkills).toBe(false);
+    expect(resume?.theme.id).toBe("modern");
+    expect(sections).toMatchObject({ order: ["skills"], off: ["projects"] });
+    expect(sentWith(readFrozenCopy((await frozenOf(id)).frozen))).toBeNull();
+  });
+
+  it("is what the application is sent with, not the profile as it is that day", async () => {
+    const id = await draft();
+    await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    await prisma().experience.update({ where: { id: "e1" }, data: { company: "Elsewhere" } });
+    await applyStatusChange(prisma(), id, "SENT");
+
+    const { frozen, sections } = await frozenOf(id);
+    const copy = readFrozenCopy(frozen);
+    expect(copy).toMatchObject({ edited: ["experience:e1"], paper: "A4", followedBase: true });
+    expect(copy?.profile.experience[0]).toMatchObject({ role: "Lead Designer", company: "Northwind" });
+    expect(sentWith(copy)).not.toBeNull();
+    expect(sections).not.toBeNull();
+    expect((await loadDocuments(id)).ownCopy).toBe("sent");
+  });
+
+  it("is kept when the send is undone, without what the send added", async () => {
+    const id = await draft();
+    await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    const change = await applyStatusChange(prisma(), id, "SENT");
+    if (change.outcome !== "changed") throw new Error("not sent");
+    await undoStatusChange(prisma(), change.event.id);
+
+    const { frozen, sections } = await frozenOf(id);
+    expect(frozen).toEqual(expect.objectContaining({ edited: ["experience:e1"], added: [] }));
+    expect(frozen).not.toHaveProperty("paper");
+    expect(frozen).not.toHaveProperty("themes");
+    // It followed the base resume's sections, and does again.
+    expect(sections).toBeNull();
+    const shown = await loadDocuments(id);
+    expect(shown.ownCopy).toBe("edited");
+    expect(shown.profile.experience[0].role).toBe("Lead Designer");
+  });
+
+  it("is kept too when a part was changed after sending, and that send is undone", async () => {
+    const id = await draft();
+    const change = await applyStatusChange(prisma(), id, "SENT");
+    if (change.outcome !== "changed") throw new Error("not sent");
+    await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+    expect((await loadDocuments(id)).ownCopy).toBe("sent");
+    await undoStatusChange(prisma(), change.event.id);
+    expect((await loadDocuments(id)).ownCopy).toBe("edited");
+    expect((await loadDocuments(id)).profile.experience[0].role).toBe("Lead Designer");
+  });
+
+  describe("putting a change back", () => {
+    it("lets a draft follow its profile again when that was its first", async () => {
+      const id = await draft();
+      const change = await changed(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+      expect(await restoreOwnCopy(id, change.before)).toBe(true);
+      expect((await frozenOf(id)).frozen).toBeNull();
+      await prisma().experience.update({ where: { id: "e1" }, data: { role: "Changed" } });
+      expect((await loadDocuments(id)).profile.experience[0].role).toBe("Changed");
+    });
+
+    it("goes back to the copy from before, with its marks", async () => {
+      const id = await draft();
+      await changeOwnCopy(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+      const second = await changed(id, (profile) => ({ ...profile, experience: [...profile.experience, added] }), { added: [partKey.role("own-1")] });
+      expect(second.before).toMatchObject({ own: true, edited: ["experience:e1"], added: [] });
+      await restoreOwnCopy(id, second.before);
+      const copy = readFrozenCopy((await frozenOf(id)).frozen);
+      expect(copy).toMatchObject({ edited: ["experience:e1"], added: [] });
+      expect(copy?.profile.experience.map((entry) => entry.role)).toEqual(["Lead Designer"]);
+    });
+
+    it("keeps what it was sent with, when it was sent since", async () => {
+      const id = await draft();
+      const change = await changed(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+      await applyStatusChange(prisma(), id, "SENT");
+      await restoreOwnCopy(id, change.before);
+      const copy = readFrozenCopy((await frozenOf(id)).frozen);
+      expect(sentWith(copy)).toMatchObject({ paper: "A4" });
+      expect(copy).toMatchObject({ edited: [], added: [] });
+      expect(copy?.profile.experience[0].role).toBe("Designer");
+    });
+
+    it("says so when the application is gone", async () => {
+      const id = await draft();
+      const change = await changed(id, retitle("Lead Designer"), { edited: [partKey.role("e1")] });
+      await prisma().application.delete({ where: { id } });
+      expect(await restoreOwnCopy(id, change.before)).toBe(false);
+      expect(await changeOwnCopy(id, retitle("Lead Designer"), {})).toEqual({ outcome: "gone" });
+    });
+  });
+});
+
 describe("freezeSentApplications (#299)", () => {
   it("freezes applications sent before the upgrade, once, with today's order", async () => {
     const sent = await draft("SENT", new Date());
@@ -166,13 +358,81 @@ describe("freezeSentApplications (#299)", () => {
 
     expect(await freezeSentApplications()).toBe(2);
     expect((await frozenOf(sent)).frozen).not.toBeNull();
-    expect((await frozenOf(sent)).sections).toMatchObject({ order: expect.arrayContaining(["summary"]) });
-    expect((await frozenOf(own)).sections).toEqual({ order: ["skills"], off: [] });
+    // Sent before this version, so with their links as addresses (E36-2).
+    expect((await frozenOf(sent)).sections).toMatchObject({ order: expect.arrayContaining(["summary"]), links: "ADDRESS" });
+    expect((await frozenOf(own)).sections).toEqual({ order: ["skills"], off: [], links: "ADDRESS" });
     expect((await frozenOf(open)).frozen).toBeNull();
 
     await prisma().experience.update({ where: { id: "e1" }, data: { role: "Changed" } });
     expect(await freezeSentApplications()).toBe(0);
     expect((await loadDocuments(sent)).profile.experience[0].role).toBe("Designer");
+  });
+});
+
+describe("each entry's skills on a sent resume (E36-3)", () => {
+  it("stay as Settings said when it was sent, whatever Settings says later", async () => {
+    await prisma().setting.create({ data: { key: "entrySkills", value: "false" } });
+    const id = await draft();
+    expect((await loadDocuments(id)).entrySkills).toBe(false);
+    await applyStatusChange(prisma(), id, "SENT");
+    await prisma().setting.update({ where: { key: "entrySkills" }, data: { value: "true" } });
+    expect((await loadDocuments(id)).entrySkills).toBe(false);
+    // A draft follows Settings as they are now.
+    expect((await loadDocuments(await draft())).entrySkills).toBe(true);
+  });
+
+  it("were shown on a resume sent before 1.16, whose copy doesn't say", async () => {
+    const id = await draft();
+    await applyStatusChange(prisma(), id, "SENT");
+    const { frozen } = await frozenOf(id);
+    const before = Object.fromEntries(Object.entries(frozen as object).filter(([key]) => key !== "entrySkills"));
+    await prisma().application.update({ where: { id }, data: { frozen: before } });
+    await prisma().setting.create({ data: { key: "entrySkills", value: "false" } });
+    expect((await loadDocuments(id)).entrySkills).toBe(true);
+  });
+});
+
+describe("resumes sent before 1.16 (E36-2)", () => {
+  /** A sent application whose copy is as 1.15 wrote it: Website and LinkedIn, and no list of links. */
+  async function sentBefore(sections: object = { order: ["summary"], off: [] }) {
+    const id = await draft("SENT", new Date());
+    await freezeSentApplications();
+    const { frozen } = await frozenOf(id);
+    const copy = frozen as { profile: { basics: Record<string, unknown> } };
+    const basics = Object.fromEntries(Object.entries(copy.profile.basics).filter(([key]) => key !== "links"));
+    const before = { ...copy, profile: { ...copy.profile, basics: { ...basics, website: "example.com", linkedin: "linkedin.com/in/janedoe-example" } } };
+    await prisma().application.update({ where: { id }, data: { frozen: before, sections } });
+    return id;
+  }
+
+  it("keep showing their links as addresses: told once, with the two fields turned into the list", async () => {
+    const before = await sentBefore();
+    // Sent since: through the status change, which copies what it shows now.
+    const since = await draft();
+    await applyStatusChange(prisma(), since, "SENT");
+    const open = await draft();
+
+    expect(await keepSentLinksAsAddresses()).toBe(1);
+    expect((await frozenOf(before)).sections).toEqual({ order: ["summary"], off: [], links: "ADDRESS" });
+    const { basics } = ((await frozenOf(before)).frozen as { profile: { basics: Record<string, unknown> } }).profile;
+    expect(basics.links).toEqual([
+      { label: "Website", url: "example.com" },
+      { label: "LinkedIn", url: "linkedin.com/in/janedoe-example" },
+    ]);
+    expect(basics).not.toHaveProperty("website");
+    // One sent since says how it shows its links itself, and a draft follows its resume.
+    expect((await frozenOf(since)).sections).not.toHaveProperty("links");
+    expect((await frozenOf(open)).frozen).toBeNull();
+
+    expect(await keepSentLinksAsAddresses()).toBe(0);
+  });
+
+  it("draw the resume with the addresses it was sent with", async () => {
+    const id = await sentBefore();
+    await keepSentLinksAsAddresses();
+    const { sections, profile } = await loadDocuments(id);
+    expect(sections.links).toBe("ADDRESS");
+    expect(profile.basics.links.map((link) => link.url)).toEqual(["example.com", "linkedin.com/in/janedoe-example"]);
   });
 });
 
@@ -205,14 +465,27 @@ describe("a copy (#299)", () => {
     expect(copy?.profile.experience[0]).toMatchObject({ company: "", volunteering: false, startYear: null, skillIds: [] });
     expect(copy?.profile.customSections).toEqual([]);
     // A theme that no longer reads gives way to the document's.
-    expect(copy?.themes.COVER_LETTER).toBeNull();
+    expect(copy?.themes?.COVER_LETTER).toBeNull();
+    // Sent before parts could be changed by hand: it has none of its own.
+    expect(copy).toMatchObject({ edited: [], added: [] });
+  });
+
+  it("reads the Website and LinkedIn of a copy made before 1.16 as its links, and a newer copy's list as it is (E36-1)", () => {
+    const rest = { themes: { RESUME: null, COVER_LETTER: null }, paper: "A4", dateFormat: "NUMERIC", includeReferences: false, followedBase: false };
+    const before = readFrozenCopy({ ...rest, profile: { basics: { name: "Jane", website: "example.com", linkedin: "linkedin.com/in/janedoe-example" } } });
+    expect(before?.profile.basics.links).toEqual([
+      { label: "Website", url: "example.com" },
+      { label: "LinkedIn", url: "linkedin.com/in/janedoe-example" },
+    ]);
+    const since = readFrozenCopy({ ...rest, profile: { basics: { name: "Jane", links: [{ label: "Code", url: "github.com/janedoe-example" }] } } });
+    expect(since?.profile.basics.links).toEqual([{ label: "Code", url: "github.com/janedoe-example" }]);
   });
 });
 
 describe("withSectionFromProfile (#299)", () => {
   const base = () => {
     const profile = demoWithoutPhoto();
-    return { profile, themes: { RESUME: null, COVER_LETTER: null }, paper: "A4" as const, dateFormat: "NUMERIC" as const, includeReferences: false, followedBase: false };
+    return { profile, edited: [] as string[], added: [] as string[], themes: { RESUME: null, COVER_LETTER: null }, paper: "A4" as const, dateFormat: "NUMERIC" as const, includeReferences: false, entrySkills: true, followedBase: false };
   };
 
   it("brings in one section and leaves the rest as sent", () => {
@@ -231,6 +504,16 @@ describe("withSectionFromProfile (#299)", () => {
     expect(once.profile.customSections).toEqual([section]);
     const twice = withSectionFromProfile(once, { ...demoProfile(), customSections: [{ ...section, title: "Honours" }] }, "custom:s1");
     expect(twice.profile.customSections.map((entry) => entry.title)).toEqual(["Honours"]);
+  });
+
+  it("keeps what was changed or added by hand in that section (E36-4)", () => {
+    const [first, second] = demoProfile().projects.length > 1 ? demoProfile().projects : [demoProfile().projects[0], { ...demoProfile().projects[0], id: "p-second", name: "Second" }];
+    const mine = { ...first, id: "own-p", name: "Made here" };
+    const copy = { ...base(), edited: [partKey.project(first.id)], added: [partKey.project("own-p")] };
+    copy.profile = { ...copy.profile, projects: [{ ...first, name: "Renamed here" }, mine] };
+    const live = { ...demoProfile(), projects: [{ ...first, name: "Renamed in the profile" }, second] };
+    const next = withSectionFromProfile(copy, live, "projects");
+    expect(next.profile.projects.map((entry) => entry.name)).toEqual(["Renamed here", second.name, "Made here"]);
   });
 
   it("brings the skills a section's projects name, without touching those it has", () => {

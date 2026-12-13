@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { fillPosting, resetData } from "./support";
+import { fillPosting, resetData, sql } from "./support";
 
 // A new application from a pasted posting (E7), with the fake AI server.
 test.beforeAll(resetData);
@@ -31,7 +31,11 @@ test("reads a posting, shows the match and writes tailored documents", async ({ 
   await expect(kubernetes).toContainText("must-have");
   await expect(kubernetes.getByRole("button", { name: "Add to profile" })).toBeVisible();
   await fit.getByText("How it fits, in more ways · Why?").click();
-  await expect(fit.getByText("“Experience with Kubernetes” is a must-have you don't show.")).toBeVisible();
+  // The fit estimate (#530), held down by the cap, which it names with its number.
+  const estimate = fit.getByRole("region", { name: "Fit estimate" });
+  await expect(estimate).toContainText("69 out of 100");
+  await expect(estimate.getByRole("listitem").last()).toHaveText("Capped at 69: “Experience with Kubernetes” is a must-have you don't show.");
+  await expect(estimate).not.toContainText(/chance|probab|likel/i);
   await page.keyboard.press("Escape");
   // The posting, with each requirement marked where it says it.
   await page.getByRole("button", { name: "Show the posting" }).click();
@@ -50,20 +54,62 @@ test("reads a posting, shows the match and writes tailored documents", async ({ 
   await expect(page.getByRole("region", { name: "Facts for this application" }).getByRole("textbox", { name: "Fact 1", exact: true })).toHaveValue("I'm moving to Amsterdam in January.");
 });
 
-test("adds an application sent before Dossier, without documents (public #129)", async ({ page }) => {
+test("tracks an application sent before Dossier, without documents (E40-1, public #129)", async ({ page }) => {
   await page.goto("/new?fresh=1");
   await fillPosting(page, POSTING);
-  await page.getByRole("button", { name: "Add it to keep track" }).click();
-  const form = page.getByRole("form", { name: "Already sent" });
+  await page.getByRole("button", { name: "Just track it" }).click();
+  const form = page.getByRole("form", { name: "Just track it" });
   await form.getByLabel("Company").fill("Northwind");
   await form.getByLabel("Role").fill("Product Designer");
-  await form.getByLabel("Sent on").fill("2026-09-01");
   await form.getByLabel("Where it stands").selectOption("Screening");
+  await form.getByLabel("Sent on").fill("2026-09-01");
   await form.getByRole("button", { name: "Add application" }).click();
   await page.waitForURL(/\/applications\/c/);
 
   await expect(page.getByRole("heading", { level: 1, name: "Product Designer at Northwind" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Status: Screening" })).toBeVisible();
+});
+
+test("tracks one not sent yet: a Draft without documents, whose next step is to send it (E40-1)", async ({ page }) => {
+  await page.goto("/new?fresh=1");
+  await page.getByRole("button", { name: "Just track it" }).click();
+  const form = page.getByRole("form", { name: "Just track it" });
+  await form.getByLabel("Company").fill("Harbour Freight");
+  await form.getByLabel("Role").fill("Service Designer");
+  await form.getByLabel("Link", { exact: true }).fill("https://jobs.example/harbour-freight");
+  await expect(form.getByLabel("Where it stands")).toHaveValue("DRAFT");
+  await form.getByLabel("Apply by").fill("2027-01-15");
+  await form.getByLabel("Note").fill("Ask about the team's research practice.");
+  await form.getByRole("button", { name: "Add application" }).click();
+  await page.waitForURL(/\/applications\/c/);
+  const url = page.url();
+
+  // Its page: a Draft, nothing to write it from yet, and Mark as sent as what's next.
+  await expect(page.getByRole("heading", { level: 1, name: "Service Designer at Harbour Freight" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Status: Draft" })).toBeVisible();
+  await expect(page.getByText("This application was created without a tailored resume.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Finish draft" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Mark as sent" })).toBeVisible();
+  // The note is kept with it, and nothing was read by the AI.
+  const id = new URL(url).pathname.split("/").at(-1);
+  expect(await sql(`SELECT body FROM "Note" WHERE "applicationId" = $1`, [id])).toEqual([{ body: "Ask about the team's research practice." }]);
+  expect(await sql(`SELECT "extractedWith", "postingUrl" FROM "Application" WHERE id = $1`, [id])).toEqual([{ extractedWith: null, postingUrl: "https://jobs.example/harbour-freight" }]);
+
+  // In the board's Draft lane, its card says so, with Mark as sent as its button.
+  await page.goto("/applications?view=board");
+  const draftLane = page.getByRole("region", { name: /^Draft / });
+  // Brightline's role is a "Senior Service Designer" too: the company tells them apart.
+  const card = draftLane.getByRole("listitem").filter({ hasText: "Harbour Freight" });
+  await expect(card).toContainText("No documents · tracking only");
+  await card.getByRole("link", { name: /^Mark as sent for Service Designer/ }).click();
+  await expect(page).toHaveURL(/start=mark-sent/);
+
+  // Marked as sent, it's Sent like any other.
+  await page.getByRole("button", { name: "Mark as sent" }).click();
+  await page.getByRole("menuitem", { name: "On their site or a job portal" }).click();
+  await expect(page.getByRole("button", { name: "Status: Sent" })).toBeVisible();
+  await page.goto(url);
+  await expect(page.getByRole("button", { name: "Mark as sent" })).toHaveCount(0);
 });
 
 test("counts the tokens it used on the Usage screen (#290)", async ({ page }) => {

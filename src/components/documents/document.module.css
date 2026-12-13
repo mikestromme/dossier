@@ -26,6 +26,8 @@
   width: calc(var(--u) * 640);
   min-height: calc(var(--u) * var(--page-height));
   padding: calc(var(--u) * var(--pad-y)) calc(var(--u) * var(--pad-x));
+  /* Wider next to an edge bar (E35-1); otherwise the same as the other side. */
+  padding-inline-start: calc(var(--u) * var(--pad-start, var(--pad-x)));
   background: #fff;
   color: var(--doc-text);
   font-family: var(--body-font);
@@ -74,6 +76,38 @@
   color: var(--doc-ink);
 }
 
+/*
+ * A large name (E35-3): heavy and tight, at the size ResumeDocument works
+ * out from its longest word. Up to three words get a line each: the name is
+ * as wide as its longest word, so every word wraps.
+ */
+.nameLarge {
+  letter-spacing: -0.035em;
+  line-height: 0.94;
+  /* The first letter's side bearing, so the name lines up with the text under it. */
+  margin-inline-start: -0.04em;
+}
+
+.nameStacked {
+  width: min-content;
+  max-width: 100%;
+}
+
+.centered .nameStacked {
+  margin-inline: auto;
+}
+
+.nameCaps {
+  /* Capitals keep clear of a photo beside them: a J reaches back past its own edge. */
+  margin-inline-start: 0.04em;
+  text-transform: uppercase;
+  letter-spacing: -0.02em;
+}
+
+.nameLarge + .headline {
+  margin-top: calc(var(--u) * 6);
+}
+
 .headline {
   font-size: 1.15em;
   color: var(--accent);
@@ -107,6 +141,44 @@
 
 .photoRounded {
   border-radius: calc(var(--u) * 12);
+}
+
+/* A large photo's corners are rounder (E35-3). */
+.photoLarge.photoRounded {
+  border-radius: calc(var(--u) * 24);
+}
+
+/* An arch: a portrait whose top is half a circle. */
+.photoArch {
+  border-radius: calc(var(--u) * var(--photo-width) / 2) calc(var(--u) * var(--photo-width) / 2) 0 0;
+}
+
+/*
+ * A circle on a disc of the highlight, set off behind it towards the start
+ * of the line. Without a highlight, the disc is a tint of the accent.
+ */
+.photoDisc {
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(var(--u) * var(--photo-width));
+  height: calc(var(--u) * var(--photo-height));
+  break-inside: avoid;
+}
+
+.photoDisc::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 7%;
+  inset-inline-start: -8%;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--highlight, color-mix(in srgb, var(--accent) 30%, #fff));
+}
+
+.photoDisc > .photo {
+  position: relative;
 }
 
 .headerWithPhoto {
@@ -187,6 +259,95 @@
   text-wrap: pretty;
   /* Its paragraphs, as typed in Profile → Summary (#277). */
   white-space: pre-line;
+}
+
+/*
+ * Language levels (E35-5): a row per language, its level in words under
+ * the name, and at the end five dots or, under both, a line with a mark as
+ * far along as the level. In a table the level sits at the end instead.
+ */
+.languageLevels {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 5);
+}
+
+.languageRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: calc(var(--u) * 8);
+  align-items: center;
+  break-inside: avoid;
+}
+
+.languageName {
+  font-weight: 600;
+  color: var(--doc-ink);
+}
+
+.languageLevel {
+  grid-column: 1;
+  font-size: 0.88em;
+  color: var(--doc-muted);
+}
+
+.dots {
+  display: inline-flex;
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  gap: calc(var(--u) * 4);
+  color: var(--accent);
+}
+
+.dots i {
+  width: calc(var(--u) * 7);
+  height: calc(var(--u) * 7);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.25;
+}
+
+.dots .dotOn {
+  opacity: 1;
+}
+
+.levelLine {
+  position: relative;
+  grid-column: 1 / -1;
+  height: calc(var(--u) * 1);
+  margin-block: calc(var(--u) * 6) calc(var(--u) * 4);
+  background: var(--doc-ink);
+}
+
+/* The mark: at a tenth of the line for the first step, nine tenths for the fifth. */
+.levelLine::after {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(var(--u) * -3);
+  inset-inline-start: calc((var(--share) * 2 - 1) * 10% - var(--u) * 3.5);
+  width: calc(var(--u) * 7);
+  height: calc(var(--u) * 7);
+  border-radius: 50%;
+  background: var(--doc-ink);
+}
+
+.languageTable {
+  gap: 0;
+}
+
+.languageTable .languageRow {
+  padding-block: calc(var(--u) * 3);
+  border-bottom: calc(var(--u) * 1) solid color-mix(in srgb, var(--doc-ink) 22%, transparent);
+}
+
+.languageTable .languageName {
+  font-weight: 400;
+  color: inherit;
+}
+
+.languageTable .languageLevel {
+  grid-row: 1;
+  grid-column: 2;
 }
 
 /* ─── Entries (roles, education) ───────────────────────────────────────── */
@@ -309,6 +470,19 @@
   color: var(--doc-ink);
 }
 
+/* A theme's large name, on a letter (E35-11): heavier and larger, on one line where it fits. */
+.senderNameLarge {
+  font-size: calc(var(--u) * 34);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.senderNameCaps {
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+}
+
 .sender .contactLine {
   margin-top: 0;
   font-size: 0.92em;
@@ -394,6 +568,33 @@
 }
 
 /*
+ * Dark panel (E35-3): the sidebar on the document's ink with light text
+ * and round corners. Its titles take the highlight, or a light tone without
+ * one. Unlike the tinted panel it ends with its text: as tall as the
+ * columns, it would fill the side of every later page with an empty slab.
+ */
+.darkSidebar .columns {
+  grid-template-columns: calc(var(--u) * (var(--sidebar-width) + 36)) minmax(0, 1fr);
+}
+
+.darkSidebar.sidebarEnd .columns {
+  grid-template-columns: minmax(0, 1fr) calc(var(--u) * (var(--sidebar-width) + 36));
+}
+
+.darkSidebar .sidebarPanel {
+  --accent: var(--panel-accent);
+  --doc-ink: #fff;
+  --doc-text: #f1ede6;
+  --doc-muted: #c9c3b9;
+
+  align-self: start;
+  padding: calc(var(--u) * 20) calc(var(--u) * 18);
+  border-radius: calc(var(--u) * 22);
+  background: #1d1c1a;
+  color: var(--doc-text);
+}
+
+/*
  * Side headings: each section's title floats into a column of its own in
  * the section's start padding, and its content runs beside it.
  */
@@ -462,6 +663,146 @@
   background: color-mix(in srgb, var(--accent) 10%, #fff);
 }
 
+/* Section titles in bold capitals over a heavier rule, both in the document's ink (E35-5). */
+.headingBold .sectionTitle {
+  border-bottom-width: calc(var(--u) * 1.5);
+  border-bottom-color: var(--doc-ink);
+  color: var(--doc-ink);
+}
+
+/* ─── Bleed ────────────────────────────────────────────────────────────── */
+
+/*
+ * What a theme paints to the paper's edge (E35-1): the page colour and the
+ * edge bar, on every sheet. Chromium paints nothing in the page margins,
+ * so such a document prints without them (printCss): the page repeats its
+ * padding on every sheet instead, and .sheetLayer, fixed to the sheet,
+ * repeats behind the text. The paged preview draws the same on its sheets
+ * (.sheet, from the custom properties DocumentPreview copies over). Other
+ * browsers show one long page, coloured and barred over its whole length.
+ */
+.sheetLayer {
+  display: none;
+}
+
+.bleed {
+  position: relative;
+  /* Its own stacking context, so shapes behind the text stay in front of the page's colour. */
+  isolation: isolate;
+  background: var(--sheet-bg, #fff);
+}
+
+/* ─── Ornaments ────────────────────────────────────────────────────────── */
+
+/*
+ * What a theme adds behind or beside the text (E35-4). The shapes are
+ * shapes: only the vertical word and the handwritten headline are text.
+ */
+
+/*
+ * The first sheet, for the ornaments that sit on it: a box of its size at
+ * the top of the page. Placed by its own top edge, an ornament near the
+ * foot of the sheet would be moved to the next one in print.
+ */
+.firstSheet {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: -1;
+  height: calc(var(--u) * var(--page-height));
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* A glow of the highlight from the corner the document starts at, behind the name. */
+.glow {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: calc(var(--u) * 300);
+  height: calc(var(--u) * 290);
+  background: radial-gradient(
+    circle calc(var(--u) * 190) at 36% 40%,
+    var(--glow) 0%,
+    color-mix(in srgb, var(--glow) 72%, transparent) 38%,
+    transparent 100%
+  );
+}
+
+.page[dir="rtl"] .glow {
+  transform: scaleX(-1);
+}
+
+/*
+ * A word on its side in the margin at the start of the line, reading up
+ * from the foot of the first sheet.
+ */
+.verticalWord {
+  position: absolute;
+  /* Physical sides: logical ones would follow the word's own vertical writing mode. Only left-to-right documents have the word. */
+  bottom: calc(var(--u) * var(--pad-y));
+  left: calc(var(--u) * (var(--pad-start, var(--pad-x)) - 44));
+  transform: rotate(180deg);
+  writing-mode: vertical-rl;
+  font-family: var(--head-font);
+  font-size: calc(var(--u) * 34);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--accent);
+}
+
+/* A quote mark in the highlight over the summary: a shape, so the text gains no character. */
+.quoteMark .summary {
+  position: relative;
+  padding-block-start: calc(var(--u) * 32);
+}
+
+.quoteMark .summary::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: calc(var(--u) * 36);
+  height: calc(var(--u) * 26);
+  background: var(--highlight, color-mix(in srgb, var(--accent) 35%, #fff));
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 42 30'%3E%3Cpath d='M0 30V17C0 7 5 1 16 0v6c-5 1-7 4-7 8h9v16zM24 30V17c0-10 5-16 16-17v6c-5 1-7 4-7 8h9v16z'/%3E%3C/svg%3E")
+    no-repeat center / contain;
+}
+
+/*
+ * The headline in handwriting above the name. A script the handwriting
+ * doesn't cover falls back to the body font.
+ */
+.scriptHeadline .headline {
+  order: -1;
+  align-self: flex-start;
+  margin-block-end: calc(var(--u) * 2);
+  font-family: var(--typeface-caveat), var(--body-font);
+  font-size: calc(var(--u) * 30);
+  font-weight: 500;
+  line-height: 1;
+  color: var(--doc-ink);
+  transform: rotate(-4deg);
+  transform-origin: 0 100%;
+}
+
+.centered.scriptHeadline .headline {
+  align-self: center;
+}
+
+.bleed.edgeBar::before,
+.sheetBar::before {
+  content: "";
+  position: absolute;
+  inset-block: calc(var(--u) * var(--bar-inset));
+  inset-inline-start: 0;
+  width: calc(var(--u) * var(--bar-width));
+  background: var(--accent);
+}
+
 /* ─── Paged preview ────────────────────────────────────────────────────── */
 
 /*
@@ -499,6 +840,11 @@
     column-wrap: wrap;
     row-gap: calc(var(--u) * (2 * var(--pad-y) + var(--sheet-gap)));
   }
+
+  /* The sheets draw the bar, one each. */
+  .paged > .page.edgeBar::before {
+    display: none;
+  }
 }
 
 .sheet {
@@ -534,5 +880,39 @@
     width: auto;
     min-height: 0;
     padding: 0;
+  }
+
+  /*
+   * Bleed: there are no page margins, so the padding stays and is repeated
+   * on every sheet, and the fixed layer paints each sheet behind the text.
+   */
+  .page.bleed {
+    padding: calc(var(--u) * var(--pad-y)) calc(var(--u) * var(--pad-x));
+    padding-inline-start: calc(var(--u) * var(--pad-start, var(--pad-x)));
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    /* The layer below paints each sheet: behind the text, and in front of the print page's white body. */
+    background: none;
+  }
+
+  .bleed > .sheetLayer {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background: var(--sheet-bg, none);
+  }
+
+  .bleed.edgeBar::before {
+    display: none;
+  }
+
+  .bleed.edgeBar > .sheetLayer::before {
+    content: "";
+    position: absolute;
+    inset-block: calc(var(--u) * var(--bar-inset));
+    inset-inline-start: 0;
+    width: calc(var(--u) * var(--bar-width));
+    background: var(--accent);
   }
 }

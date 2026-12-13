@@ -203,7 +203,7 @@ test("all searches share scores/quota, retain partial source results and immutab
   const response = await page.request.get("/api/export");
   expect(response.ok()).toBe(true);
   const exported = await response.json();
-  expect(exported.schemaVersion).toBe(16);
+  expect(exported.schemaVersion).toBe(17);
   expect(exported.agentSearches.map((search: { name: string }) => search.name)).toEqual(["New design name", "Unavailable"]);
   // Each candidate's searches, the skipped one's too.
   expect(exported.agentCandidateSearches).toHaveLength(6);

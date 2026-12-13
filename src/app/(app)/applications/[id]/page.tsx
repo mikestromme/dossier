@@ -6,6 +6,7 @@ import { isAiConfigured } from "@/lib/ai/config";
 import { editsSchema, matchSchema } from "@/lib/application-data";
 import { applicationFlag, latestContact } from "@/lib/application-flag";
 import { loadApplication, loadDocuments, readJson } from "@/lib/application-documents";
+import { isOnlyTracked } from "@/lib/applications-data";
 import { formatShortDate } from "@/lib/dates";
 import { resolveFileName } from "@/lib/file-name";
 import { refineJobKey } from "@/lib/jobs/refine";
@@ -25,10 +26,13 @@ import { fromLine } from "@/lib/google/mime";
 import { pullInterviewEvents } from "@/lib/google/availability";
 import { applicationChoices, loadConversation } from "@/lib/google/inbox-data";
 import { readFrozenCopy } from "@/lib/frozen-copy";
-import { profileUpdate } from "@/lib/profile-update";
+import { editedParts, profileUpdate } from "@/lib/profile-update";
 import { refineSuggestions } from "@/lib/refine-suggestions";
 import { resumeContent, sectionsWithContent } from "@/lib/resume-content";
-import { sectionName } from "@/lib/resume-sections";
+import { profileUnits } from "@/lib/ai/tasks/tailor-resume";
+import { documentLabels } from "@/lib/document-labels";
+import { entryKindOf } from "@/lib/own-entries";
+import { sectionName, sectionOfUnit } from "@/lib/resume-sections";
 import { loadThemes } from "@/lib/theme-data";
 import { userTimeZone } from "@/lib/time-zone";
 
@@ -37,6 +41,7 @@ import { metaLine, roleLabel } from "./meta";
 import { tabFrom } from "./tabs";
 import { listProfiles } from "@/lib/profiles";
 import { loadHistory } from "@/lib/application-history-data";
+import { followsLayout } from "@/lib/themes";
 
 /**
  * Takes an interview moved or deleted in Google Calendar into the
@@ -56,7 +61,7 @@ export async function generateMetadata({ params }: PageProps<"/applications/[id]
 export default async function ApplicationPage({ params, searchParams }: PageProps<"/applications/[id]">) {
   const [{ id }, { tab, start }] = await Promise.all([params, searchParams]);
   await pullCalendar(id);
-  const [{ application, profile, liveProfile, sent, settings, baseThemeId, extracted, resume, letter, email, includeReferences, sections, ownSections, letterDate }, aiReady, unitJobs, refineJobs, emailJobs, timeZone, google, emails, themes, resumeJobs, letterJobs, checkJobs, prepareJobs, messageJobs, profiles, writingJobs] =
+  const [{ application, profile, liveProfile, ownCopy, settings, baseThemeId, extracted, resume, letter, email, includeReferences, entrySkills, sections, ownSections, letterDate }, aiReady, unitJobs, refineJobs, emailJobs, timeZone, google, emails, themes, resumeJobs, letterJobs, checkJobs, prepareJobs, messageJobs, profiles, writingJobs] =
     await Promise.all([
       loadDocuments(id),
       isAiConfigured(),
@@ -87,6 +92,18 @@ export default async function ApplicationPage({ params, searchParams }: PageProp
   const moveTo = emails.some((mail) => mail.direction === "INCOMING") ? await applicationChoices(id) : [];
 
   const match = readJson(matchSchema, application.match);
+  // Its own copy of the profile, once it was sent or changed by hand: what "Update from profile" compares.
+  const copy = readFrozenCopy(application.frozen);
+  // The parts edited by hand here that the profile has differently now: "Update from profile" asks about each (E36-10).
+  const asked = copy && resume ? editedParts({ copy: copy.profile, marks: copy, live: liveProfile, units: resume.units, language: application.language }) : [];
+  // The entries the profile has and this resume doesn't hold, by section, for each section's Add (E36-7).
+  // What was left out is put back from "Left out", and an inline section is one part.
+  const held = new Set([...(resume?.units ?? []).map((unit) => unit.id), ...(resume?.trimmed ?? []).map((cut) => (cut.kind === "unit" ? cut.unit.id : cut.unitId))]);
+  const fromProfile = profileUnits(liveProfile, documentLabels(application.language)).flatMap((unit) => {
+    const section = sectionOfUnit(unit.id, liveProfile);
+    const kind = section && entryKindOf(section, liveProfile.customSections);
+    return section && kind && kind !== "custom-inline" && !held.has(unit.id) ? [{ section, unitId: unit.id, label: unit.label }] : [];
+  });
   const messages = application.messages
     .map((message, index) => ({
       id: message.id,
@@ -138,10 +155,12 @@ export default async function ApplicationPage({ params, searchParams }: PageProp
         status,
         tone,
         language,
-        followThemeLayout,
+        followThemeLayout: followsLayout(followThemeLayout, resume?.theme),
         showPhoto,
         archived: application.archivedAt !== null,
         awaitingReview: application.awaitingReview,
+        // Only tracked (E40-1): no documents, and nothing read or matched by the AI.
+        tracked: isOnlyTracked(application),
         nextInterviewAt,
       }}
       timeZone={timeZone}
@@ -217,21 +236,27 @@ export default async function ApplicationPage({ params, searchParams }: PageProp
       paper={settings.paper}
       dateFormat={settings.dateFormat}
       includeReferences={includeReferences}
+      entrySkills={entrySkills}
       sections={sections}
       ownSections={ownSections}
-      sent={sent}
+      ownCopy={ownCopy}
+      editedParts={asked}
       canUpdate={
         resume !== null &&
+        (asked.length > 0 ||
         profileUpdate({
-          copy: readFrozenCopy(application.frozen)?.profile ?? null,
+          copy: copy?.profile ?? null,
+          marks: copy ?? undefined,
           live: liveProfile,
           units: resume.units,
           trimmed: resume.trimmed ?? null,
           language: application.language,
           includeReferences,
-        }).changed
+        }).changed)
       }
       baseSections={sectionsWithContent(resumeContent(liveProfile, { includeReferences: true })).map((key) => ({ key, name: sectionName(key, liveProfile.customSections) }))}
+      fromProfile={fromProfile}
+      ownParts={copy?.added ?? []}
       letterDate={letterDate}
       initialTab={tabFrom(tab)}
       aiReady={aiReady}

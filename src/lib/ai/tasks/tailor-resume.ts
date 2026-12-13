@@ -13,10 +13,11 @@ import { guardSources, guardUnits } from "../fact-guard";
 import {
   applicationFacts,
   candidateFacts,
-  CREATIVITY,
+  creativityRule,
+  guidance,
+  houseStyle,
   jobForPrompt,
   languageRule,
-  NO_EM_DASHES,
   profileForPrompt,
   requirementTexts,
   servedRequirements,
@@ -25,9 +26,10 @@ import {
   truthfulness,
   UNTRUSTED_POSTING,
   type Task,
+  writtenWith,
 } from "./prompt-parts";
 
-const TAILOR_RESUME_VERSION = "tailor-resume@10";
+const TAILOR_RESUME_VERSION = "tailor-resume@11";
 
 /** A bullet, and which requirements it serves (E30-4); a plain line from a model that leaves them out. */
 // Nullable as well as optional: strict JSON schemas (zodResponseFormat) refuse a field that's only optional.
@@ -44,13 +46,15 @@ const answerSchema = z.object({
   education: z.array(z.object({ id: z.string(), notes: z.string() })),
 });
 
-const INSTRUCTIONS = `You tailor a candidate's resume to one job, as JSON.
+// The format (E39-1): what the answer holds, which its schema and the code depend on. How to write
+// it, the lengths and the style, is the prompt's guidance (src/lib/ai/guidance.ts).
+export const TAILOR_RESUME_FORMAT = `You tailor a candidate's resume to one job, as JSON.
 
-- summary: 2–3 sentences in the first person without "I" at the start of every sentence, about the candidate as this job would see them.
-- roles: every role from the profile, by id, with 2–5 bullets each, volunteering too. Lead with what this job cares about, keep each bullet to one line, and start with a verb.
-- projects: every project from the profile, by id, with 1–3 bullets each, written like the roles' bullets: what was built and what it shows that this job cares about.
-- skills: the candidate's own skills, most relevant to this job first. Copy their names exactly; you may leave out ones that don't help.
-- education: every entry by id, with its notes shortened or left empty.
+- summary: the candidate as this job would see them.
+- roles: every role from the profile, by id, with its bullets, volunteering too.
+- projects: every project from the profile, by id, with its bullets.
+- skills: the candidate's own skills. Copy their names exactly; you may leave out ones that don't help.
+- education: every entry by id, with its notes.
 - The profile's certifications, publications and otherSections go on the resume word for word, so don't answer with them; the summary may mention them.
 - Each bullet is {"text", "serves"}, and summaryServes is the summary's serves.`;
 
@@ -68,18 +72,20 @@ export type TailorInput = {
 
 /** APP-4: the tailored resume as units (summary, each role, each project, skills, each degree, each certification, each publication, languages). */
 export const tailorResume: Task<TailorInput, Unit[]> = async (provider, { profile, extracted, match, facts, posting, keepSkillOrder = false }, options) => {
+  const instructions = system(
+    TAILOR_RESUME_FORMAT,
+    SERVES_RULE,
+    guidance("tailor-resume", options),
+    truthfulness(options.strict),
+    candidateFacts(profile, facts),
+    creativityRule(options),
+    languageRule(options.language),
+    UNTRUSTED_POSTING,
+    houseStyle(options),
+  );
   const answer = await provider.complete({
     task: "tailor-resume",
-    system: system(
-      INSTRUCTIONS,
-      SERVES_RULE,
-      truthfulness(options.strict),
-      candidateFacts(profile, facts),
-      CREATIVITY[options.creativity],
-      languageRule(options.language),
-      UNTRUSTED_POSTING,
-      NO_EM_DASHES,
-    ),
+    system: instructions,
     messages: [
       {
         role: "user",
@@ -102,7 +108,7 @@ export const tailorResume: Task<TailorInput, Unit[]> = async (provider, { profil
   // E6-6: in strict mode, note what the profile and posting don't back.
   return {
     data: options.strict ? guardUnits(units, guardSources(profile, extracted, posting, facts)) : units,
-    promptVersion: TAILOR_RESUME_VERSION,
+    promptVersion: writtenWith(TAILOR_RESUME_VERSION, instructions, options),
   };
 };
 

@@ -8,6 +8,7 @@ import { useId, useState, useTransition, type ReactNode } from "react";
 import { FilterChip, FilterChips, listingList, listingPreview, ListingRow, listingScreen, listingSplit, ListingTabs, PreviewBody, PreviewCard, PreviewFacts, PreviewHeader, PreviewReasons, RowTag, SourceBar } from "@/components/listing";
 import { PageHeader } from "@/components/page-header";
 import { ScoreRing } from "@/components/score-ring";
+import { FitEstimateBadge, FitEstimateDetails } from "@/components/fit-estimate";
 import { linksAttribution, SourceAttribution } from "@/components/source-attribution";
 import { toast, toastResult } from "@/components/toast";
 import { Button, buttonClassName } from "@/components/ui/button";
@@ -235,7 +236,11 @@ export function AgentScreen({ view, tab = "drafts" }: { view: AgentView; tab?: A
                       onClick={() => setSelectedId(candidate.id)}
                       lead={
                         candidate.coverage.total > 0 ? (
-                          <ScoreRing hit={candidate.coverage.hit} total={candidate.coverage.total} />
+                          // The fit estimate under it (#530), when the engine added the score up.
+                          <span className="flex flex-col items-center gap-1">
+                            <ScoreRing hit={candidate.coverage.hit} total={candidate.coverage.total} />
+                            {candidate.estimate && <FitEstimateBadge score={candidate.estimate.score} />}
+                          </span>
                         ) : (
                           <span aria-hidden="true" className="block h-7 w-11 rounded-full border border-dashed border-line-strong" />
                         )
@@ -302,7 +307,12 @@ function AgentPreview({
   onDismiss: () => void;
 }) {
   const headingId = useId();
-  const reasons = [...candidate.reasons.map((text) => ({ text: withoutPoints(text), good: true })), ...candidate.redFlags.map((text) => ({ text: withoutPoints(text), good: false }))];
+  // With the estimate shown, what capped it is said there, with the number (#530).
+  const capped = candidate.estimate?.breakdown.cap?.reason;
+  const reasons = [
+    ...candidate.reasons.map((text) => ({ text: withoutPoints(text), good: true })),
+    ...candidate.redFlags.filter((text) => !capped || withoutPoints(text) !== capped).map((text) => ({ text: withoutPoints(text), good: false })),
+  ];
   const kicker = tab === "drafts" ? `Draft ready · ${candidate.origin}` : tab === "finds" ? `Best find · ${candidate.origin}` : (candidate.why ?? candidate.origin);
   return (
     <section
@@ -359,6 +369,7 @@ function AgentPreview({
               <p className="text-meta text-muted">{candidate.coverage.total > 0 ? `${candidate.coverage.hit} of ${candidate.coverage.total} requirements covered` : "No requirements counted"}</p>
             </div>
           </div>
+          {candidate.estimate && <FitEstimateDetails estimate={candidate.estimate} />}
           {reasons.length > 0 && <PreviewReasons reasons={reasons} />}
         </PreviewCard>
         <PreviewCard label="Facts">

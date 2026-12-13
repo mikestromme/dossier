@@ -2,7 +2,7 @@
   "format": 1,
   "id": "FREEHIRE",
   "name": "FreeHire",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Mostly tech postings, read straight from company career pages (Greenhouse, Lever, Workday and more), with full postings.",
   "tag": "Most countries · free, no key · no distance filter",
   "termsUrl": "https://freehire.me/terms",
@@ -101,8 +101,16 @@
         "as": "iso"
       },
       "url": {
-        "path": "url",
-        "link": true
+        "first": [
+          {
+            "path": "url",
+            "link": true
+          },
+          {
+            "path": "apply_url",
+            "link": true
+          }
+        ]
       },
       "via": "source",
       "description": "description",

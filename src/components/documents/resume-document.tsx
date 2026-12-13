@@ -1,17 +1,17 @@
 import { Fragment, type CSSProperties, type ReactNode } from "react";
 
 import { CitationText } from "@/components/citation";
-import { PhotoPosition, PhotoShape, type PaperSize, type ThemeLayout } from "@/generated/prisma/enums";
+import { LanguageStyle, PhotoPosition, PhotoShape, type PaperSize, type ThemeLayout } from "@/generated/prisma/enums";
 import { cn } from "@/lib/cn";
 import { documentLabels } from "@/lib/document-labels";
 import { documentLanguage } from "@/lib/document-language";
 import type { ProfileData } from "@/lib/profile";
 import { resumeContent, type ResumeContent, type ResumeOptions, type ResumeRole } from "@/lib/resume-content";
-import { customKey, DEFAULT_SECTION_LAYOUT, inSidebar, sectionHeading, type SectionLayout, shownSections } from "@/lib/resume-sections";
+import { customKey, DEFAULT_SECTION_LAYOUT, inSidebar, linksAs, sectionHeading, type SectionLayout, shownSections } from "@/lib/resume-sections";
 import { skillLine } from "@/lib/skill-groups";
-import { PHOTO_SHAPES, resolveTheme, type ThemeData } from "@/lib/themes";
+import { largeNameSize, PAGE_WIDTH, photoSize, resolveTheme, type ThemeData } from "@/lib/themes";
 
-import { Contact, ContactDetail, ContactLine, DocumentPage, DocumentSection, plainUnit, type UnitRenderer } from "./document-page";
+import { Contact, ContactDetail, ContactLine, DocumentPage, DocumentSection, plainPart, plainSection, plainUnit, type PartRenderer, type SectionRenderer, type UnitRenderer } from "./document-page";
 import styles from "./document.module.css";
 
 type ResumeDocumentProps = ResumeOptions & {
@@ -26,6 +26,10 @@ type ResumeDocumentProps = ResumeOptions & {
   language?: string | null;
   /** Draws each tailored part; the preview's adds editing (E8-3). */
   renderUnit?: UnitRenderer;
+  /** Draws the header and a sidebar's Contact block; the preview's adds editing (E36-5). */
+  renderPart?: PartRenderer;
+  /** Draws each section; the preview's adds "Add" (E36-7). */
+  renderSection?: SectionRenderer;
   /** How far the spacing and type are squeezed to fit one page (public issue 69); 0 for the theme as it is. */
   fit?: number;
 };
@@ -49,14 +53,24 @@ const sampleText = (content: ResumeContent) =>
  * Sections without content are left out. Each tailored part is drawn by
  * `renderUnit` with its unit id, for editing it in place (E8-3).
  */
-export function ResumeDocument({ theme, profile, paper, layout, sections = DEFAULT_SECTION_LAYOUT, language, renderUnit = plainUnit, fit = 0, ...options }: ResumeDocumentProps) {
+export function ResumeDocument({ theme, profile, paper, layout, sections = DEFAULT_SECTION_LAYOUT, language, renderUnit = plainUnit, renderPart = plainPart, renderSection = plainSection, fit = 0, ...options }: ResumeDocumentProps) {
   const resolved = resolveTheme(theme, layout, fit);
   const labels = documentLabels(language);
-  const content = resumeContent(profile, options, labels);
+  // The resume's own choice for its links (E36-2): what each is called, or its address.
+  // Each entry's skills too (E36-3): what this resume says, or else Settings → Documents.
+  // And which of an entry's skills its line shows (E36-6).
+  const content = resumeContent(profile, { ...options, links: linksAs(sections), entrySkills: sections.entrySkills ?? options.entrySkills, skillsOf: sections.skillsOf }, labels);
   const { lang, dir } = documentLanguage(language, sampleText(content));
-  const { shape, position } = resolved.photo;
-  const photo = (size: "header" | "sidebar", className?: string) =>
-    content.photo && <ResumePhoto key="photo" src={content.photo} name={content.name} shape={shape} size={size} className={className} />;
+  const { shape, position, large } = resolved.photo;
+  const { ornaments } = resolved;
+  // A vertical word in the margin (E35-4): the theme's own, or what the document is called in its
+  // language. Left out where a line can't be set on its side: right-to-left, Chinese, Japanese, Korean.
+  const word = ornaments.verticalWord && dir === "ltr" && !/^(zh|ja|ko)\b/.test(lang ?? "") ? ornaments.word || labels.resume : "";
+  // The headline in handwriting sits above the name (E35-4); in the text it still follows it.
+  const scriptHeadline = ornaments.scriptHeadline && Boolean(content.headline);
+  const photoBox = (place: "header" | "sidebar") => photoSize(shape, place, large, resolved.sidebar.width);
+  const photo = (place: "header" | "sidebar", className?: string) =>
+    content.photo && <ResumePhoto key="photo" src={content.photo} name={content.name} shape={shape} box={photoBox(place)} large={large} className={className} />;
   // A role, paid or volunteering (#294).
   const role = (entry: ResumeRole) => (
     <Fragment key={entry.id}>
@@ -92,15 +106,22 @@ export function ResumeDocument({ theme, profile, paper, layout, sections = DEFAU
   const sidebarTop = [
     position === PhotoPosition.SIDEBAR && photo("sidebar"),
     resolved.split && content.contacts.length > 0 && (
-      <DocumentSection key="contact" title={labels.contact}>
-        <ul className={styles.contactList}>
-          {content.contacts.map((item, index) => (
-            <li key={index}>
-              <ContactDetail>{item}</ContactDetail>
-            </li>
-          ))}
-        </ul>
-      </DocumentSection>
+      <Fragment key="contact">
+        {renderPart({
+          id: "contact",
+          children: (
+            <DocumentSection title={labels.contact}>
+              <ul className={styles.contactList}>
+                {content.contacts.map((item, index) => (
+                  <li key={index}>
+                    <ContactDetail item={item} />
+                  </li>
+                ))}
+              </ul>
+            </DocumentSection>
+          ),
+        })}
+      </Fragment>
     ),
   ].filter(Boolean);
 
@@ -239,7 +260,7 @@ export function ResumeDocument({ theme, profile, paper, layout, sections = DEFAU
     ),
     languages: content.languages && (
       <DocumentSection key="languages" title={sectionHeading(sections, "languages", labels.languages)}>
-        {renderUnit({ id: "languages", children: <p>{content.languages}</p> })}
+        {renderUnit({ id: "languages", children: <LanguageLevels style={resolved.languageStyle} levels={content.languageLevels} text={content.languages} /> })}
       </DocumentSection>
     ),
   };
@@ -255,38 +276,53 @@ export function ResumeDocument({ theme, profile, paper, layout, sections = DEFAU
 
   const order = shownSections(sections, Object.keys(drawn).filter((key) => drawn[key]));
   const isSidebar = (key: string) => inSidebar(key, profile.customSections);
-  const sidebar = [...sidebarTop, ...order.filter(isSidebar).map((key) => drawn[key])];
-  const main = order.filter((key) => !isSidebar(key)).map((key) => drawn[key]);
+  /** A section as whoever draws sections has it: as it is when printed. */
+  const section = (key: string) => <Fragment key={key}>{renderSection({ key, children: drawn[key] })}</Fragment>;
+  const sidebar = [...sidebarTop, ...order.filter(isSidebar).map(section)];
+  const main = order.filter((key) => !isSidebar(key)).map(section);
 
   // Reading order matches what you see: the sidebar comes first in sidebar
   // layouts (and keeps its column even when empty) unless it's at the end of
   // the line. A single column simply follows the order.
   const columns = !resolved.split
-    ? [[...sidebarTop, ...order.map((key) => drawn[key])]].filter((column) => column.length > 0)
+    ? [[...sidebarTop, ...order.map(section)]].filter((column) => column.length > 0)
     : resolved.sidebarEnd
       ? [main, sidebar]
       : [sidebar, main];
-  // A tinted sidebar is drawn as a panel, unless there's nothing in it.
-  const panel = resolved.tintedSidebar && sidebar.length > 0 ? sidebar : null;
+  // A tinted or dark sidebar is drawn as a panel, unless there's nothing in it.
+  const panel = (resolved.tintedSidebar || resolved.darkSidebar) && sidebar.length > 0 ? sidebar : null;
 
+  // A photo beside the name puts the name, headline and contacts in a block of their own.
+  const beside = content.photo && (position === PhotoPosition.HEADER_START || position === PhotoPosition.HEADER_END);
+  // A large name (E35-3) is as big as its longest word lets it be in the room it has, a word per line for up to three words.
+  const largeName = resolved.nameStyle.large;
+  const nameRoom = PAGE_WIDTH - resolved.paddingStart - resolved.density.paddingX - (beside ? photoBox("header").width + HEADER_GAP : 0);
   const title = (
     <>
-      <h1 className={styles.name}>{content.name}</h1>
+      <h1
+        className={cn(styles.name, largeName && styles.nameLarge, largeName && resolved.nameStyle.uppercase && styles.nameCaps, largeName && content.name.trim().split(/\s+/).length <= 3 && styles.nameStacked)}
+        style={largeName ? ({ "--name-size": largeNameSize(content.name, nameRoom, resolved.nameStyle.uppercase), "--name-weight": 800 } as CSSProperties) : undefined}
+      >
+        {content.name}
+      </h1>
       {content.headline && <p className={styles.headline}>{content.headline}</p>}
       {!resolved.split && content.contacts.length > 0 && <ContactLine items={content.contacts} />}
     </>
   );
-  // A photo beside the name puts the name, headline and contacts in a block of their own.
-  const beside = content.photo && (position === PhotoPosition.HEADER_START || position === PhotoPosition.HEADER_END);
-
   return (
-    <DocumentPage theme={resolved} paper={paper} lang={lang} dir={dir} label="Resume">
-      <header className={cn(styles.header, beside && styles.headerWithPhoto)}>
-        {position === PhotoPosition.ABOVE_NAME && photo("header", styles.photoAbove)}
-        {position === PhotoPosition.HEADER_START && photo("header")}
-        {beside ? <div className={styles.headerText}>{title}</div> : title}
-        {position === PhotoPosition.HEADER_END && photo("header")}
-      </header>
+    <DocumentPage theme={resolved} paper={paper} lang={lang} dir={dir} label="Resume" className={cn(ornaments.quoteMark && styles.quoteMark, scriptHeadline && styles.scriptHeadline)}>
+      {renderPart({
+        id: "header",
+        className: cn(styles.header, beside && styles.headerWithPhoto),
+        children: (
+          <>
+            {position === PhotoPosition.ABOVE_NAME && photo("header", styles.photoAbove)}
+            {position === PhotoPosition.HEADER_START && photo("header")}
+            {beside ? <div className={styles.headerText}>{title}</div> : title}
+            {position === PhotoPosition.HEADER_END && photo("header")}
+          </>
+        ),
+      })}
       <div className={styles.columns}>
         {columns.map((column, index) => (
           <div key={index} className={cn(styles.column, column === panel && styles.sidebarPanel)}>
@@ -294,29 +330,48 @@ export function ResumeDocument({ theme, profile, paper, layout, sections = DEFAU
           </div>
         ))}
       </div>
+      {/*
+        Ornaments on the first sheet (E35-4), behind the text: a box the size of that sheet, so the printer
+        keeps them on it. Last, so the word is read last; screen readers have the page's own name already.
+      */}
+      {(ornaments.glow || word) && (
+        <div aria-hidden className={styles.firstSheet}>
+          {ornaments.glow && <div className={styles.glow} />}
+          {word && <p className={styles.verticalWord}>{word}</p>}
+        </div>
+      )}
     </DocumentPage>
   );
 }
+
+/** The gap between a photo and the name beside it, in page units (document.module.css, .headerWithPhoto). */
+const HEADER_GAP = 20;
 
 const SHAPE_CLASSES: Record<PhotoShape, string | undefined> = {
   [PhotoShape.CIRCLE]: styles.photoCircle,
   [PhotoShape.ROUNDED]: styles.photoRounded,
   [PhotoShape.SQUARE]: undefined,
   [PhotoShape.PORTRAIT]: undefined,
+  [PhotoShape.ROUNDED_PORTRAIT]: styles.photoRounded,
+  [PhotoShape.ARCH]: styles.photoArch,
+  [PhotoShape.DISC]: styles.photoCircle,
 };
 
-/** The profile photo (#224) in the theme's shape, at its size in the header or the sidebar. */
-function ResumePhoto({ src, name, shape, size, className }: { src: string; name: string; shape: PhotoShape; size: "header" | "sidebar"; className?: string }) {
-  const { width, height } = PHOTO_SHAPES[shape][size];
-  return (
+/** The profile photo (#224) in the theme's shape, at its size in the header or the sidebar; on a disc of the highlight when the shape asks for one (E35-3). */
+function ResumePhoto({ src, name, shape, box, large, className }: { src: string; name: string; shape: PhotoShape; box: { width: number; height: number }; large: boolean; className?: string }) {
+  const size = { "--photo-width": box.width, "--photo-height": box.height } as CSSProperties;
+  const disc = shape === PhotoShape.DISC;
+  const image = (
     // A data URL drawn as it is, in the preview and in the PDF: there's nothing for next/image to optimise.
     // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={src}
-      alt={name}
-      className={cn(styles.photo, SHAPE_CLASSES[shape], className)}
-      style={{ "--photo-width": width, "--photo-height": height } as CSSProperties}
-    />
+    <img src={src} alt={name} className={cn(styles.photo, SHAPE_CLASSES[shape], large && styles.photoLarge, !disc && className)} style={size} />
+  );
+  return disc ? (
+    <span className={cn(styles.photoDisc, className)} style={size}>
+      {image}
+    </span>
+  ) : (
+    image
   );
 }
 
@@ -409,6 +464,35 @@ function DocumentLink({ link, href }: { link: string; href: string | null }) {
     <span className={styles.link}>
       <Contact>{link}</Contact>
     </span>
+  );
+}
+
+/**
+ * The Languages section (E35-5): one line of words, or a row per language
+ * with its level as five dots, a mark on a line, or in a small table. The
+ * level stays in words in every style, for readers and parsers alike. A
+ * line written by hand on a tailored resume has no levels to draw, and is
+ * shown as it is.
+ */
+function LanguageLevels({ style, levels, text }: { style: LanguageStyle; levels: ResumeContent["languageLevels"]; text: string }) {
+  if (style === LanguageStyle.WORDS || levels.length === 0) return <p>{text}</p>;
+  return (
+    <ul className={cn(styles.languageLevels, style === LanguageStyle.TABLE && styles.languageTable)}>
+      {levels.map((language) => (
+        <li key={language.name} className={styles.languageRow}>
+          <span className={styles.languageName}>{language.name}</span>
+          <span className={styles.languageLevel}>{language.level}</span>
+          {style === LanguageStyle.DOTS && (
+            <span aria-hidden className={styles.dots}>
+              {[1, 2, 3, 4, 5].map((step) => (
+                <i key={step} className={step <= language.share ? styles.dotOn : undefined} />
+              ))}
+            </span>
+          )}
+          {style === LanguageStyle.LINE && <span aria-hidden className={styles.levelLine} style={{ "--share": language.share } as CSSProperties} />}
+        </li>
+      ))}
+    </ul>
   );
 }
 

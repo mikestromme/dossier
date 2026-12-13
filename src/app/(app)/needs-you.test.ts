@@ -8,5 +8,7 @@ describe("needsYouHref (E30-6, E30-8)", () => {
     expect(needsYouHref({ id: "a1", action: "Follow up" })).toBe("/applications/a1?tab=email&start=follow-up");
     expect(needsYouHref({ id: "a1", action: "Answer", tab: "conversation" })).toBe("/applications/a1?tab=conversation");
     expect(needsYouHref({ id: "a1", action: "Finish draft" })).toBe("/applications/a1");
+    // Only tracked (E40-1): the page, where Mark as sent is the next step.
+    expect(needsYouHref({ id: "a1", action: "Mark as sent" })).toBe("/applications/a1?start=mark-sent");
   });
 });

@@ -6,8 +6,9 @@ import { Tone } from "@/generated/prisma/enums";
 import { getAiProvider } from "@/lib/ai";
 import { loadTaskOptions } from "@/lib/ai/task-options";
 import { tailorResume, writeCoverLetter } from "@/lib/ai/tasks";
-import { extractedSchema, matchSchema, unitsSchema } from "@/lib/application-data";
+import { extractedSchema, matchSchema, trimmedSchema, unitsSchema } from "@/lib/application-data";
 import { loadProfile } from "@/lib/profile-data";
+import { chooseForResume } from "@/lib/resume-choice";
 import { withoutSectionsOff } from "@/lib/resume-sections";
 import { DOCUMENTS_TO_WRITE } from "@/lib/settings";
 import { loadProfileSettings } from "@/lib/profiles";
@@ -39,7 +40,14 @@ export const writeDocumentsJob = defineJob({
     /** The profile it's tailored from (E24-6); the first when it's missing. */
     profileId: z.string().min(1).optional(),
   }),
-  result: z.object({ resume: unitsSchema, resumeWith: z.string(), letter: unitsSchema, letterWith: z.string() }),
+  result: z.object({
+    resume: unitsSchema,
+    resumeWith: z.string(),
+    /** What tailoring left out of the resume as less relevant (E36-13); none in a result from before it. */
+    resumeLeftOut: trimmedSchema.default([]),
+    letter: unitsSchema,
+    letterWith: z.string(),
+  }),
   async run({ posting, extracted, match, tone, note, write, profileId }, { step, signal }) {
     await step(write === "letter" ? WRITE_DOCUMENTS_STEPS[1] : WRITE_DOCUMENTS_STEPS[0]);
     const [provider, options, fullProfile, settings] = await Promise.all([getAiProvider(), loadTaskOptions(), loadProfile(profileId), loadProfileSettings(profileId)]);
@@ -48,16 +56,18 @@ export const writeDocumentsJob = defineJob({
     // "Anything I should know?" is the application's first fact (APP-15).
     const facts = note.trim() ? [note.trim()] : [];
     const skipped = { data: [], promptVersion: "" };
+    // Which projects and section items go on the resume (E36-13): chosen in code, and the model writes only about those.
+    const choice = chooseForResume(profile, { extracted, match, posting }, { projects: settings.projectsOnResume, items: settings.sectionItemsOnResume });
     // Skills in the user's own order once they set one (public issue 62).
     const resume =
       write === "letter"
         ? skipped
-        : await tailorResume(provider, { profile, extracted, match, facts, posting, keepSkillOrder: settings.skillOrder === "manual" }, { ...options, signal });
+        : await tailorResume(provider, { profile: choice.profile, extracted, match, facts, posting, keepSkillOrder: settings.skillOrder === "manual" }, { ...options, signal });
 
     if (write === "both") await step(WRITE_DOCUMENTS_STEPS[1]);
     const letter = write === "resume" ? skipped : await writeCoverLetter(provider, { profile, extracted, match, tone, facts, posting }, { ...options, signal });
 
-    return { resume: resume.data, resumeWith: resume.promptVersion, letter: letter.data, letterWith: letter.promptVersion };
+    return { resume: resume.data, resumeWith: resume.promptVersion, resumeLeftOut: write === "letter" ? [] : choice.trimmed, letter: letter.data, letterWith: letter.promptVersion };
   },
 });
 

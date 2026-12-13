@@ -9,6 +9,7 @@ import { createTestClient, resetDatabase, TEST_PROFILE_ID } from "@/test/db";
 import { jsearchV2LastPage } from "@/test/job-search-fixtures";
 
 import {
+  addPositionByHand,
   dismissFoundPosting,
   loadFullText,
   removeJobSearch,
@@ -32,6 +33,7 @@ vi.mock("@/lib/auth/session", () => ({
   getSession: async () => ({ persistent: false, issuedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) }),
 }));
 vi.mock("@/lib/env", () => ({ env: { DOSSIER_SECRET: "a".repeat(32) } }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 const ai = vi.hoisted(() => ({ ready: true }));
 vi.mock("@/lib/ai/config", () => ({ isAiConfigured: async () => ai.ready, isAiUsable: async () => ai.ready }));
 vi.mock("@/lib/jobs/runner", async (importOriginal) => ({
@@ -120,6 +122,61 @@ describe("Find jobs actions", () => {
       description: "The start…",
       complete: false,
     });
+  });
+});
+
+describe("Add a position (E40-2)", () => {
+  const position = { title: "Service Designer", company: "Harbour Freight", url: "jobs.example/harbour/42", place: "Rotterdam", salary: "EUR 60,000 a year", description: "" };
+
+  it("keeps it under Saved as added by you, with nothing sent to an AI model", async () => {
+    ai.ready = false;
+    const added = await addPositionByHand(position);
+    if (!added.ok) throw new Error(added.error);
+    expect(added).toMatchObject({ data: { again: false }, toast: "Added to Saved." });
+    const row = await prisma().posting.findUniqueOrThrow({ where: { id: added.data.id } });
+    expect(row).toMatchObject({
+      source: "ADDED",
+      title: "Service Designer",
+      company: "Harbour Freight",
+      place: "Rotterdam",
+      url: "https://jobs.example/harbour/42",
+      salary: "EUR 60,000 a year",
+      salaryMin: 60000,
+      description: "",
+      complete: false,
+      savedAt: expect.any(Date),
+      matchCompany: expect.stringContaining("harbour"),
+    });
+    // Nothing started, so nothing went to a model: no job, and no score.
+    expect(await prisma().job.count()).toBe(0);
+    expect(await prisma().postingScore.count()).toBe(0);
+  });
+
+  it("keeps the same position once: by its link, or without one by its title, company and place", async () => {
+    const first = await addPositionByHand(position);
+    const again = await addPositionByHand({ ...position, title: "Service Designer (m/f/d)", url: "https://www.jobs.example/harbour/42?utm_source=x" });
+    expect(again).toMatchObject({ data: { id: first.ok ? first.data.id : "", again: true }, toast: "That position is already in Saved." });
+    const plain = { ...position, url: "" };
+    const one = await addPositionByHand(plain);
+    const two = await addPositionByHand({ ...plain, title: " service  designer ", company: "HARBOUR FREIGHT" });
+    expect(two.ok && one.ok && two.data.id === one.data.id).toBe(true);
+    expect(await prisma().posting.count({ where: { source: "ADDED" } })).toBe(2);
+  });
+
+  it("asks for a title or a company, and a link that's a web address", async () => {
+    expect(await addPositionByHand({ ...position, title: " ", company: "" })).toMatchObject({ ok: false, error: "Give the title or the company." });
+    expect(await addPositionByHand({ ...position, url: "javascript:alert(1)" })).toMatchObject({ ok: false, error: "That link isn't a web address." });
+  });
+
+  it("can become an application like any other posting, without asking a portal for its text", async () => {
+    const added = await addPositionByHand(position);
+    const row = await prisma().posting.findUniqueOrThrow({ where: { id: added.ok ? added.data.id : "" } });
+    const requests = stubFetch(() => json({}));
+    const started = await startApplicationFrom({ posting: { source: "ADDED", externalId: row.externalId, title: row.title, company: row.company, place: row.place, remote: null, salary: row.salary, postedAt: null, url: row.url, via: "", description: "", complete: false } });
+    expect(started).toMatchObject({ ok: true, data: { postingId: row.id } });
+    expect(requests).toHaveLength(0);
+    // Still under Saved, as it was.
+    expect((await prisma().posting.findUniqueOrThrow({ where: { id: row.id } })).savedAt).not.toBeNull();
   });
 });
 

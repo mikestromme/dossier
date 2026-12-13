@@ -29,6 +29,24 @@ function pageHeightOf(style: CSSStyleDeclaration, paged: boolean): number {
 }
 
 /**
+ * What a page that paints to the paper's edge (E35-1) asks every sheet to
+ * draw: its colour, and its edge bar on the side the document starts at.
+ */
+export function sheetPaint(style: CSSStyleDeclaration, dir: string): { style: CSSProperties; bar: boolean; dir: string } {
+  const value = (name: string) => style.getPropertyValue(name).trim();
+  const background = value("--sheet-bg");
+  const bar = value("--bar-width") !== "";
+  return {
+    style: {
+      ...(background && { background }),
+      ...(bar && { "--bar-width": value("--bar-width"), "--bar-inset": value("--bar-inset"), "--accent": value("--accent") }),
+    } as CSSProperties,
+    bar,
+    dir: dir === "rtl" ? "rtl" : "ltr",
+  };
+}
+
+/**
  * How many printed pages a rendered document fills. Printing turns the page
  * padding into margins on every page (printCss), so each page holds its
  * height minus the padding above and below. On a paged preview, each page's
@@ -84,6 +102,8 @@ export function DocumentPreview({
   // The page's height and top padding in page units, for the sheets and page-end lines.
   const [pageHeight, setPageHeight] = useState(0);
   const [padY, setPadY] = useState(0);
+  // What a bleed theme paints on every sheet (E35-1): the page sets it, the sheets draw it.
+  const [sheetStyle, setSheetStyle] = useState<{ style: CSSProperties; bar: boolean; dir: string }>({ style: {}, bar: false, dir: "ltr" });
 
   // After every render, since a new theme can change the page padding
   // without changing its height, and whenever the page's size changes, e.g.
@@ -99,6 +119,8 @@ export function DocumentPreview({
       onPages?.(counted);
       setPageHeight(pageHeightOf(style, paged));
       setPadY(Number(style.getPropertyValue("--pad-y")) || 0);
+      const painted = sheetPaint(style, page.dir);
+      setSheetStyle((before) => (JSON.stringify(before) === JSON.stringify(painted) ? before : painted));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -141,8 +163,9 @@ export function DocumentPreview({
               <div
                 key={index}
                 aria-hidden
-                className={styles.sheet}
-                style={{ top: `calc(var(--u) * ${index * (pageHeight + SHEET_GAP)})`, height: `calc(var(--u) * ${pageHeight})` }}
+                dir={sheetStyle.dir}
+                className={cn(styles.sheet, sheetStyle.bar && styles.sheetBar)}
+                style={{ ...sheetStyle.style, top: `calc(var(--u) * ${index * (pageHeight + SHEET_GAP)})`, height: `calc(var(--u) * ${pageHeight})` }}
               />
             ))}
           {!paged &&

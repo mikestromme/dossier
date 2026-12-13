@@ -8,6 +8,7 @@ import { ActionError } from "@/lib/action";
 import { EXPORT_FORMAT, EXPORT_SCHEMA_VERSION, EXPORT_SCHEMA_VERSIONS, exportSchema, INSTALL_SETTINGS, SECRET_SETTINGS, type DossierExport } from "@/lib/data-export";
 import { moveJobSettings } from "@/lib/job-search/config";
 import { moveAgentFinds } from "@/lib/agent/move-in";
+import { payColumns, payFromText, payOfColumns } from "@/lib/pay";
 import { builtInPortal } from "@/lib/portals/built-in";
 import { parsePortalConfig } from "@/lib/portals/format";
 import { loadInstalledPortals } from "@/lib/portals/installed";
@@ -225,7 +226,7 @@ export async function importExport(db: PrismaClient, data: DossierExport): Promi
       await tx.documentVersion.createMany({
         data: applications.flatMap((application) =>
           application.documents.flatMap((document) =>
-            (document.versions ?? []).map((version) => ({ ...version, documentId: document.id, units: version.units as Prisma.InputJsonValue })),
+            (document.versions ?? []).map((version) => ({ ...version, documentId: document.id, units: version.units as Prisma.InputJsonValue, state: json(version.state) })),
           ),
         ),
       });
@@ -260,6 +261,8 @@ export async function importExport(db: PrismaClient, data: DossierExport): Promi
       await tx.posting.createMany({
         data: postings.map((posting) => ({
           ...posting,
+          // A file from before salaries were kept as numbers (E37-3) has only the text, which is read as a new posting's is.
+          ...(posting.salaryPeriod === undefined ? payColumns(payFromText(posting.salary)) : payColumns(payOfColumns({ salaryMin: posting.salaryMin ?? null, salaryMax: posting.salaryMax ?? null, salaryCurrency: posting.salaryCurrency ?? "", salaryPeriod: posting.salaryPeriod }))),
           applicationId: posting.applicationId && applicationIds.has(posting.applicationId) ? posting.applicationId : null,
           // Before version 12, a file held kept postings only: seen, and last found when kept.
           lastFoundAt: posting.lastFoundAt ?? posting.createdAt,

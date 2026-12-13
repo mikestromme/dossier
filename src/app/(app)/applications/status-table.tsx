@@ -22,7 +22,8 @@ const dash = <span className="text-muted">–</span>;
 const ring = (row: ApplicationRow) => (row.match ? <ScoreRing hit={row.match.hit} total={row.match.total} size="sm" /> : <span className="text-muted">Not matched</span>);
 /** The flag's text in the warning colour when it's due this week. */
 const flagged = (row: ApplicationRow, text: ReactNode) => <span className={cn(row.flag?.soon && "text-warning")}>{text}</span>;
-const docs = (row: ApplicationRow) => (row.docs.resume && row.docs.letter ? "Resume and letter" : row.docs.resume ? "Resume" : row.docs.letter ? "Letter" : "Not yet");
+const docs = (row: ApplicationRow) =>
+  row.tracked ? <span className="text-muted">None, tracking only</span> : row.docs.resume && row.docs.letter ? "Resume and letter" : row.docs.resume ? "Resume" : row.docs.letter ? "Letter" : "Not yet";
 
 /** Each status's columns after the application (E29-2): what matters at that stage. */
 const COLUMNS: Record<ColumnStatus, { label: string; className: string; cell: (row: ApplicationRow) => ReactNode }[]> = {

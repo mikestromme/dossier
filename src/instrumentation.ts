@@ -17,8 +17,10 @@ export async function register() {
     await recoverInterruptedJobs().catch((error: unknown) => logServerError("startup", error));
 
     // Applications sent before 1.12 keep what they show now (#299).
-    const { freezeSentApplications } = await import("@/lib/frozen-copy");
+    const { freezeSentApplications, keepSentLinksAsAddresses } = await import("@/lib/frozen-copy");
     await freezeSentApplications().catch((error: unknown) => logServerError("startup", error));
+    // Resumes sent before 1.16 keep showing their links as addresses (E36-2).
+    await keepSentLinksAsAddresses().catch((error: unknown) => logServerError("startup", error));
 
     // Finished jobs, with what they were given and wrote, are deleted after a while.
     const { startJobSweep } = await import("@/lib/jobs/retention");

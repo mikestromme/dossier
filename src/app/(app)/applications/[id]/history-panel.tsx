@@ -75,7 +75,7 @@ export function HistoryPanel({
         </button>
       </div>
       {entries.length === 0 ? (
-        <p className="px-4 py-4 text-meta text-muted">Nothing yet. Each change the AI makes, and each answer, shows here.</p>
+        <p className="px-4 py-4 text-meta text-muted">Nothing yet. Each change, yours or the AI&apos;s, and each answer, shows here.</p>
       ) : (
         <ol aria-label="Changes" className="flex flex-col overflow-auto">
           {entries.map((entry) => (
@@ -85,7 +85,10 @@ export function HistoryPanel({
                   {entry.kind === "change" ? `${versionsLine(entry)} · ${entry.why}` : "Asked"} · {historyTime(entry.at)}
                 </p>
                 {entry.kind === "change" ? (
-                  <p className="break-words">{entry.text}</p>
+                  <>
+                    <p className="break-words">{entry.text}</p>
+                    {entry.ownGuidance && <p className="text-[12px] text-muted">Written with your own guidance</p>}
+                  </>
                 ) : (
                   <>
                     <p className="font-medium break-words">{entry.question}</p>

@@ -16,8 +16,11 @@ import { resetData, sql } from "./support";
 const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
 
 test.beforeAll(resetData);
-// Other specs see the connector off.
-test.afterAll(() => sql(`DELETE FROM "Setting" WHERE key IN ('connectorEnabledAt', 'connectorRedirects')`));
+// Other specs see the connector off, and no personal tokens.
+test.afterAll(async () => {
+  await sql(`DELETE FROM "Setting" WHERE key IN ('connectorEnabledAt', 'connectorRedirects')`);
+  await sql(`DELETE FROM "PersonalToken"`);
+});
 
 /** No serious axe findings, in the light scheme and then the dark one. */
 async function expectAccessible(page: Page) {
@@ -113,10 +116,69 @@ test("connects Claude through Settings and the consent page, serves its tools, a
   // Disconnect all apps signs Claude out; off closes the addresses.
   await page.goto("/settings?section=connector");
   await page.getByRole("button", { name: "Disconnect all apps" }).click();
-  await expect(page.getByText("Every app is disconnected.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Every app is disconnected, and every personal token revoked.", { exact: false })).toBeVisible();
   expect((await mcp({ jsonrpc: "2.0", id: 4, method: "tools/list" })).status()).toBe(401);
   await page.getByRole("switch", { name: "Let apps connect" }).click();
   await expect(page.getByRole("switch", { name: "Let apps connect" })).toHaveAttribute("aria-checked", "false");
   await expect.poll(async () => (await mcp({ jsonrpc: "2.0", id: 5, method: "tools/list" })).status()).toBe(404);
   await claude.dispose();
+});
+
+test("connects a script with a personal token made in Settings, read-only, until it's revoked (E38-5, E38-6)", async ({ page, baseURL, playwright }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const script = await playwright.request.newContext({ baseURL });
+  const mcp = (token: string, body: unknown) =>
+    script.post("/api/mcp", { data: body, headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" } });
+
+  await page.goto("/settings?section=connector");
+  await page.getByRole("switch", { name: "Let apps connect" }).click();
+  const tokens = page.getByRole("list", { name: "Personal tokens" });
+  await expect(page.getByRole("heading", { name: "Personal tokens" })).toBeVisible();
+  await expect(page.getByLabel("Expires after")).toHaveValue("90");
+
+  // A read-only one, shown once.
+  await page.getByLabel("Name").fill("Morning script");
+  await page.getByRole("radio", { name: "Read only" }).click();
+  await page.getByRole("button", { name: "Make a token" }).click();
+  await expect(page.getByText("Copy the token for Morning script now. It isn't shown again.")).toBeVisible();
+  const token = (await page.getByLabel("The new token").textContent())!.trim();
+  expect(token).toMatch(/^dossier_pat_[\w-]{43}$/);
+  await expect(tokens).toContainText("Morning scriptRead only · Expires");
+  await expectAccessible(page);
+  // Kept as a hash only.
+  expect(await sql<{ hash: string }>(`SELECT "hash" FROM "PersonalToken"`)).toEqual([{ hash: createHash("sha256").update(token).digest("hex") }]);
+
+  // It reads, and can't write.
+  const list = await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  expect(list.status()).toBe(200);
+  expect((await rpc(list)).result.tools?.map((tool) => tool.name).sort()).toEqual(["check_draft", "get_application", "get_posting", "get_profile", "list_agent_candidates", "list_applications"]);
+  const profile = await rpc(await mcp(token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_profile", arguments: {} } }));
+  expect(JSON.parse(profile.result.content![0].text)).toMatchObject({ name: "Jane Doe" });
+  const write = await (await mcp(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "track_application", arguments: { company: "Acme", stands: "not_sent" } } })).text();
+  expect(write).toMatch(/"isError":true|"error"/);
+  expect(await sql(`SELECT "id" FROM "Application" WHERE "company" = 'Acme'`)).toEqual([]);
+
+  // Gone from the page once it's left, and the list says when it was used.
+  await page.reload();
+  await expect(page.getByLabel("The new token")).toHaveCount(0);
+  await expect(tokens).toContainText("Last used today");
+
+  // Revoked, it's refused.
+  await page.getByRole("button", { name: "Revoke Morning script" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Revoke token" }).click();
+  await expect(tokens).toHaveCount(0);
+  expect((await mcp(token, { jsonrpc: "2.0", id: 4, method: "tools/list" })).status()).toBe(401);
+
+  // One that reads and writes, until Disconnect all apps.
+  await page.getByLabel("Name").fill("Dashboard");
+  await page.getByLabel("Expires after").selectOption("No expiry");
+  await page.getByRole("button", { name: "Make a token" }).click();
+  const other = (await page.getByLabel("The new token").textContent())!.trim();
+  await expect(tokens).toContainText("DashboardRead and write · Doesn't expire · Not used yet");
+  expect((await rpc(await mcp(other, { jsonrpc: "2.0", id: 5, method: "tools/list" }))).result.tools?.map((tool) => tool.name)).toContain("track_application");
+  await page.getByRole("button", { name: "Disconnect all apps" }).click();
+  await expect(page.getByText("every personal token revoked", { exact: false })).toBeVisible();
+  await expect(tokens).toHaveCount(0);
+  expect((await mcp(other, { jsonrpc: "2.0", id: 6, method: "tools/list" })).status()).toBe(401);
+  await script.dispose();
 });

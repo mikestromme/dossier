@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { DEFAULT_SECTION_LAYOUT, sectionLayoutSchema } from "@/lib/resume-sections";
+import { DEFAULT_TAILORING_CAPS, TAILORING_CAP_MAX } from "@/lib/tailoring-caps";
 import { DEFAULT_BASE_THEME, flag, json } from "@/lib/settings";
 
 // Each profile's own settings (E24-1, #402): its Base resume and the order of
@@ -22,6 +23,10 @@ const profileSettingsSchema = z.object({
   experienceOrder: z.enum(["date", "manual"]).catch("date"),
   projectOrder: z.enum(["date", "manual"]).catch("date"),
   educationOrder: z.enum(["date", "manual"]).catch("date"),
+  /** Projects on a tailored resume (E36-13, public issue 97): the most relevant to the posting, up to this many; 0 keeps them all. */
+  projectsOnResume: z.coerce.number().int().min(0).max(TAILORING_CAP_MAX).catch(DEFAULT_TAILORING_CAPS.projects),
+  /** The same for the items of each section the user made. */
+  sectionItemsOnResume: z.coerce.number().int().min(0).max(TAILORING_CAP_MAX).catch(DEFAULT_TAILORING_CAPS.items),
   /** "I don't have this" on what employers ask for (E33-3): the skills' keys (skillKey). */
   gapsDismissed: json(z.array(z.string())).catch([]),
   /** "Not here" on a role's gap prompt (E33-4): "{role id} {skill key}". */

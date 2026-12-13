@@ -7,6 +7,7 @@ import { jobSearchError, JobSearchError, type ErrorInfo } from "@/lib/job-search
 import { readLimited } from "@/lib/job-search/http";
 import { workableFrom } from "@/lib/job-search/regions";
 import { EMPTY_QUERY, experienceAskedFor, experienceRangeAskedFor, POSTED_WITHIN, safeLink, type FoundPosting, type SearchPage, type SearchQuery } from "@/lib/job-search/search";
+import { payFrom, payFromText, periodOf, type Pay } from "@/lib/pay";
 import { fetchPosting, guardedLookup } from "@/lib/posting-fetch";
 
 import type { PortalConfig, PostingSpec } from "./format";
@@ -96,6 +97,12 @@ const guardedFetch = (url: URL, init: RequestInit): Promise<Response> =>
   undiciFetch(url, { ...(init as object), dispatcher: (guardedAgent ??= new Agent({ connect: { lookup: guardedLookup } })) }) as unknown as Promise<Response>;
 
 const hostOf = (address: string | undefined) => (address && URL.canParse(address) ? new URL(address).hostname : null);
+
+/** Whether a link is on one of a portal's own hosts, or under one: "freehire.me" covers "www.freehire.me". */
+function onOwnHost(link: string, hosts: ReadonlySet<string>): boolean {
+  const host = hostOf(link);
+  return host !== null && [...hosts].some((own) => host === own || host.endsWith(`.${own}`));
+}
 
 /** The hosts this portal may reach right now: the config's, and a server field's or the tests'. */
 function reachOf(config: PortalConfig, fields: PortalFields, context: PortalContext, guarded: boolean): Reach {
@@ -252,6 +259,24 @@ function salaryOf(item: unknown, spec: PostingSpec["salary"], context: ReadConte
   return [textOf(read(item, spec.currency, context), 10), range, word, estimated].filter(Boolean).join(" ").slice(0, 200);
 }
 
+/**
+ * The salary as numbers, a year (E37-3): the amounts a portal gives with their currency and period, which its
+ * config already names for the text, or else what the text itself says without doubt. Configs don't change for it.
+ */
+function payOf(item: unknown, spec: PostingSpec["salary"], context: ReadContext, written: string): Pay | null {
+  if (!spec) return null;
+  const min = numberOf(read(item, spec.min, context)) || null;
+  const max = numberOf(read(item, spec.max, context)) || null;
+  if (min !== null || max !== null) {
+    const named = textOf(read(item, spec.period, context), 40);
+    // The portal's word for the period, in the config's own table, or the one it says holds when the portal is silent.
+    const word = named ? (Object.entries(spec.periods ?? {}).find(([name]) => name.toLowerCase() === named.toLowerCase())?.[1] ?? named) : (spec.defaultPeriod ?? "");
+    const given = payFrom({ min, max, currency: textOf(read(item, spec.currency, context), 10), period: periodOf(word) });
+    if (given) return given;
+  }
+  return payFromText(written);
+}
+
 const flag = (value: Value) => (value === true || value === false ? value : null);
 
 function dateOf(value: Value): string | null {
@@ -269,6 +294,8 @@ function postingOf(config: PortalConfig, item: unknown, values: TemplateValues):
   const context: ReadContext = { tables, values: { ...values, id: externalId } };
   const text = (part: keyof PostingSpec, max: number) => textOf(read(item, spec[part] as Parameters<typeof read>[1], context), max);
   const description = text("description", 100_000);
+  const salary = salaryOf(item, spec.salary, context);
+  const pay = payOf(item, spec.salary, context, salary);
   return {
     source: config.id,
     externalId,
@@ -276,7 +303,8 @@ function postingOf(config: PortalConfig, item: unknown, values: TemplateValues):
     company: text("company", 300),
     place: text("place", 300),
     remote: flag(read(item, spec.remote, context)),
-    salary: salaryOf(item, spec.salary, context),
+    salary,
+    ...(pay ? { pay } : {}),
     postedAt: dateOf(read(item, spec.postedAt, context)),
     url: safeLink(text("url", 2000)).slice(0, 2000),
     via: text("via", 100),
@@ -475,6 +503,10 @@ export function portalAdapter(config: PortalConfig, { guarded = false }: { guard
     }
     // The posting's own page, read like Fetch reads a pasted link: guarded, and with nothing from the fields.
     if (!posting.url) return null;
+    // A link on the portal's own host is its redirect to the posting, not the posting (public issue 186: FreeHire's
+    // apply_url for jobs it takes from LinkedIn and Dice). Reading through it would count as a click there, and
+    // lands on a page that isn't the portal's to hand on. The text the search gave is all there is.
+    if (onOwnHost(posting.url, reachOf(config, fields, context, guarded).hosts)) return null;
     const page = await fetchPosting(posting.url);
     // Menus or links rather than a posting (#232): the portal's own snippet is better.
     return page.ok && !page.doubtful ? page.text : null;

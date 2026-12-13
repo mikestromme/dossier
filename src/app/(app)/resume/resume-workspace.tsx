@@ -17,13 +17,16 @@ import { DOCUMENT_LANGUAGES } from "@/lib/document-language";
 import type { PaperSize } from "@/generated/prisma/enums";
 import type { ProfileData } from "@/lib/profile";
 import { saveFile } from "@/lib/save-file";
+import { capLabel, DEFAULT_TAILORING_CAPS, TAILORING_CAP_CHOICES, type TailoringCaps } from "@/lib/tailoring-caps";
 import type { SectionLayout } from "@/lib/resume-sections";
 import { parseThemeFile, themeFile, themeFileName } from "@/lib/theme-file";
 import { FIT_LEVELS, hasSidebar, PAPER_SIZES, type ThemeData } from "@/lib/themes";
 
 import { ProfileIdProvider } from "../profile/profile-id";
 import { ProfileSwitcher, type ProfileChoice } from "../profile/profile-switcher";
-import { deleteTheme, duplicateTheme, importTheme, saveResumeSections, saveTheme, setBaseResumeLanguage, setBaseTheme, setFitBaseResume } from "./actions";
+import { partHref } from "../profile/sections";
+import { deleteTheme, duplicateTheme, importTheme, saveResumeSections, saveTheme, setBaseResumeLanguage, setBaseTheme, setFitBaseResume, setTailoringCaps } from "./actions";
+import { ProfilePart } from "./profile-part";
 import { SectionsPanel } from "./sections-panel";
 import { draftFrom, ThemeBuilder, type ThemeDraft } from "./theme-builder";
 import { ThemePicker } from "./theme-picker";
@@ -39,17 +42,26 @@ export type ResumeWorkspaceProps = {
   baseThemeId: string;
   paper: PaperSize;
   includeReferences: boolean;
+  /** Settings → "Show each entry's skills" (E36-3), which the Base resume's Sections can differ from. */
+  entrySkills: boolean;
   /** The profile's "Base resume language", for its headings and dates; null for English. */
   language: string | null;
+  /** What each part of the resume is called, by its id (E36-11), for the link to where it's written. */
+  partNames?: Record<string, string>;
   /** The sections' order and which are off (#297). */
   sections: SectionLayout;
   /** "Fit to one page" (public issue 69). */
   fitToPage: boolean;
+  /** How many projects and section items a tailored resume carries (E36-13); 0 is all. */
+  tailoring?: TailoringCaps;
   /** `/resume?panel=sections` opens the Sections tab. */
   initialPanel?: Panel;
 };
 
 export type Panel = "themes" | "customize" | "sections";
+
+/** The numbers a cap can be picked from, with the one saved when it's none of them, and All last. */
+const capChoices = (saved: number) => [...new Set([...TAILORING_CAP_CHOICES, saved])].sort((a, b) => (a === 0 ? 1 : b === 0 ? -1 : a - b));
 
 /**
  * The Base resume screen: the preview on the left and the theme panel on the
@@ -66,13 +78,17 @@ export function ResumeWorkspace({
   baseThemeId,
   paper,
   includeReferences,
+  entrySkills,
   language: initialLanguage,
+  partNames = {},
   sections: initialSections,
   fitToPage: initialFit,
+  tailoring = DEFAULT_TAILORING_CAPS,
   initialPanel = "themes",
 }: ResumeWorkspaceProps) {
   const [themes, setThemes] = useState(initialThemes);
   const [fitToPage, setFitToPage] = useState(initialFit);
+  const [caps, setCaps] = useState(tailoring);
   const [language, setLanguage] = useState(initialLanguage);
   // How far the resume is squeezed to fit one page (public issue 69): the
   // preview measures itself, and goes a step tighter while it runs over.
@@ -95,7 +111,7 @@ export function ResumeWorkspace({
   const base = themes.find((entry) => entry.id === baseId) ?? themes[0];
   const theme: ThemeData = draft ? { ...draft, id: draft.id ?? "draft", builtIn: false } : base;
   // The squeeze starts over from the theme as it is whenever what's on the page changes.
-  const shown = [draft, base, profile, paper, includeReferences, language, sections, fitToPage] as const;
+  const shown = [draft, base, profile, paper, includeReferences, entrySkills, language, sections, fitToPage] as const;
   const [squeezed, setSqueezed] = useState(shown);
   if (shown.some((input, index) => input !== squeezed[index])) {
     setSqueezed(shown);
@@ -115,6 +131,13 @@ export function ResumeWorkspace({
     setFitToPage(next);
     if (!toastResult(await setFitBaseResume({ profileId, fit: next })).ok) setFitToPage(!next);
   };
+  const changeCap = async (which: keyof TailoringCaps, next: number) => {
+    const before = caps;
+    setCaps({ ...caps, [which]: next });
+    if (!toastResult(await setTailoringCaps({ profileId, [which]: next })).ok) setCaps(before);
+  };
+  // Only sections whose items stand on their own can lose some: an inline section is one line.
+  const hasOwnItems = profile.customSections.some((section) => section.format !== "INLINE" && section.items.length > 0);
   const empty =
     !profile.basics.name.trim() &&
     profile.experience.length === 0 &&
@@ -252,7 +275,28 @@ export function ResumeWorkspace({
             ) : null
           }
         >
-          <ResumeDocument theme={theme} profile={profile} paper={paper} includeReferences={includeReferences} language={language} sections={sections} fit={fitToPage ? fit : 0} />
+          <ResumeDocument
+            theme={theme}
+            profile={profile}
+            paper={paper}
+            includeReferences={includeReferences}
+            entrySkills={entrySkills}
+            language={language}
+            sections={sections}
+            fit={fitToPage ? fit : 0}
+            // Each part leads to where it's written in the profile (E36-11).
+            renderUnit={({ id, className, head, children }) => (
+              <ProfilePart part={id} label={partNames[id] ?? "Part"} href={partHref(id, profile, profileId)} className={className}>
+                {head}
+                {children}
+              </ProfilePart>
+            )}
+            renderPart={({ id, className, children }) => (
+              <ProfilePart element={id === "header" ? "header" : "div"} part={id} label={id === "header" ? "Name and headline" : "Contact details"} href={partHref(id, profile, profileId)} className={className}>
+                {children}
+              </ProfilePart>
+            )}
+          />
         </DocumentPreview>
         <aside
           ref={panelArea}
@@ -285,6 +329,35 @@ export function ResumeWorkspace({
               </option>
             ))}
           </Select>
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-1 text-label text-muted">On a resume tailored to a job</legend>
+            <Select
+              label="Projects on a tailored resume"
+              hint="The ones that fit the posting best. The rest wait under “Left out” on the application, each with Put back. Roles always stay."
+              value={String(caps.projects)}
+              onChange={(event) => void changeCap("projects", Number(event.target.value))}
+            >
+              {capChoices(caps.projects).map((choice) => (
+                <option key={choice} value={choice}>
+                  {capLabel(choice)}
+                </option>
+              ))}
+            </Select>
+            {hasOwnItems && (
+              <Select
+                label="Items in each section of your own"
+                hint="Chosen the same way, in the sections you made. A section whose items share one line stays whole."
+                value={String(caps.items)}
+                onChange={(event) => void changeCap("items", Number(event.target.value))}
+              >
+                {capChoices(caps.items).map((choice) => (
+                  <option key={choice} value={choice}>
+                    {capLabel(choice)}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </fieldset>
           <Tabs value={panel} onValueChange={(value) => openPanel(value as Panel)} className="flex flex-col gap-6">
             <TabsList variant="segmented">
               <TabsTrigger value="themes">Themes</TabsTrigger>
@@ -321,6 +394,7 @@ export function ResumeWorkspace({
               <SectionsPanel
                 profile={profile}
                 includeReferences={includeReferences}
+                entrySkills={entrySkills}
                 sections={sections}
                 sidebar={hasSidebar(theme.layout)}
                 onChange={(next) => void changeSections(next)}

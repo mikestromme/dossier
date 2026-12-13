@@ -92,3 +92,27 @@ test("keeps the summary's paragraphs, as typed in Profile → Summary (#277)", a
     await sql(`UPDATE "Profile" SET summary = $1 WHERE id = ${FIRST_PROFILE}`, [value]);
   }
 });
+
+// The Base resume is the profile as a resume (E36-11): each part leads to where it's written.
+test("leads from a part of the Base resume to its place in the profile editor, by mouse and by keyboard", async ({ page }) => {
+  await page.goto("/resume");
+  const resume = page.getByRole("article", { name: "Resume" });
+  const role = resume.locator('[data-unit^="experience:"]').nth(1);
+  const title = ((await role.locator("p").first().textContent()) ?? "").split(",")[0];
+  await role.hover();
+  await role.getByRole("link", { name: /^Edit in profile/ }).click();
+  await expect(page).toHaveURL(/\/profile\?section=experience&profile=[^&]+&entry=/);
+  // That role's card is open, and the one before it isn't.
+  await expect(page.getByLabel("Role", { exact: true })).toHaveValue(title);
+  await expect(page.getByRole("button", { name: /^Senior Product Designer/, expanded: false })).toBeVisible();
+
+  // By keyboard: the header takes focus, and Tab reaches its link, to Basics.
+  await page.goto("/resume");
+  const header = resume.getByRole("group", { name: "Name and headline" });
+  await header.focus();
+  await page.keyboard.press("Tab");
+  await expect(header.getByRole("link", { name: /^Edit in profile/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/profile\?section=basics&profile=/);
+  await expect(page.getByRole("heading", { name: "The basics" })).toBeVisible();
+});

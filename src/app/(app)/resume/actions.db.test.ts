@@ -8,7 +8,7 @@ import { seedBuiltIns } from "../../../../prisma/seed/built-ins";
 import { themeFile } from "@/lib/theme-file";
 import { BUILT_IN_THEMES } from "@/lib/themes";
 
-import { deleteTheme, duplicateTheme, importTheme, saveResumeSections, saveTheme, setBaseTheme } from "./actions";
+import { deleteTheme, duplicateTheme, importTheme, saveResumeSections, saveTheme, setBaseTheme, setTailoringCaps } from "./actions";
 
 // The actions run against the test database, signed in.
 const db = vi.hoisted(() => ({ client: undefined as ReturnType<typeof createTestClient> | undefined }));
@@ -148,6 +148,27 @@ describe("managing themes (E5-7)", () => {
   });
 });
 
+
+describe("what a tailored resume carries (E36-13)", () => {
+  it("saves how many projects and section items stay, each by itself, with 0 for all", async () => {
+    expect(await loadProfileSettings()).toMatchObject({ projectsOnResume: 3, sectionItemsOnResume: 5 });
+    expect(await setTailoringCaps({ profileId: TEST_PROFILE_ID, projects: 5 })).toEqual({ ok: true, data: null });
+    expect(await loadProfileSettings()).toMatchObject({ projectsOnResume: 5, sectionItemsOnResume: 5 });
+    await setTailoringCaps({ profileId: TEST_PROFILE_ID, items: 0 });
+    expect(await loadProfileSettings()).toMatchObject({ projectsOnResume: 5, sectionItemsOnResume: 0 });
+    await setTailoringCaps({ profileId: TEST_PROFILE_ID, projects: 0, items: 2 });
+    expect(await loadProfileSettings()).toMatchObject({ projectsOnResume: 0, sectionItemsOnResume: 2 });
+    expect(await storedProfileSetting("projectsOnResume")).toBe("0");
+  });
+
+  it("refuses a count that isn't one, and a profile that's gone", async () => {
+    expect(await setTailoringCaps({ profileId: TEST_PROFILE_ID, projects: -1 })).toMatchObject({ ok: false });
+    expect(await setTailoringCaps({ profileId: TEST_PROFILE_ID, items: 2.5 })).toMatchObject({ ok: false });
+    expect(await setTailoringCaps({ profileId: TEST_PROFILE_ID, projects: 99 })).toMatchObject({ ok: false });
+    expect(await setTailoringCaps({ profileId: "gone", projects: 2 })).toEqual({ ok: false, error: "That profile no longer exists. Reload the page." });
+    expect(await loadProfileSettings()).toMatchObject({ projectsOnResume: 3, sectionItemsOnResume: 5 });
+  });
+});
 
 describe("the base resume's sections (#297)", () => {
   it("saves the base resume's order", async () => {

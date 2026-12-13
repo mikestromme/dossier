@@ -10,6 +10,7 @@ import { createTestClient, resetDatabase, TEST_PROFILE_ID } from "@/test/db";
 
 import { seedBuiltIns } from "../../../prisma/seed/built-ins";
 import { MockProvider } from "../ai/providers/mock";
+import { demoProfile } from "../demo-profile";
 
 import { candidateData } from "./candidates";
 import { approveCandidate, dismissCandidate, draftCandidate, restoreCandidate } from "./draft";
@@ -22,9 +23,11 @@ vi.mock("@/lib/prisma", async () => {
   db.client = createTestClient();
   return { prisma: db.client };
 });
+// The profile, which a test can change; the demo profile, as a rule.
+const own = vi.hoisted(() => ({ profile: undefined as unknown }));
 vi.mock("@/lib/profile-data", async () => {
   const { demoProfile } = await import("@/lib/demo-profile");
-  return { loadProfile: async () => demoProfile() };
+  return { loadProfile: async () => own.profile ?? demoProfile() };
 });
 vi.mock("@/lib/notifications/notify", () => ({ emit: vi.fn(async () => 0) }));
 // The AI model scores, as Settings → Scoring has it by default (E25-7).
@@ -95,6 +98,7 @@ beforeEach(async () => {
   await resetDatabase(prisma());
   await seedBuiltIns(prisma());
   Object.assign(source, { text: null, failWriting: 0 });
+  own.profile = undefined;
   // Trimming renders PDFs: not what these tests are about.
 });
 afterAll(() => prisma().$disconnect());
@@ -113,6 +117,25 @@ describe("preparing a draft (E16-5)", () => {
     expect(await prisma().job.findUniqueOrThrow({ where: { id: "draft-job" } })).toMatchObject({ applicationId });
     // Not linked to Find jobs, nor applied for there, until it's approved.
     expect(await prisma().posting.count()).toBe(0);
+  });
+
+  it("chooses which projects go on the resume, as New application does, three to start (E36-13)", async () => {
+    const profile = demoProfile();
+    const [tokens] = profile.projects;
+    const more = ["Allotment planner", "Photo zine", "Chess club site", "Ledgerly payments plugin"].map((name, index) => ({ ...tokens, id: `extra-${index}`, name, bullets: `Made the ${name.toLowerCase()}`, skillIds: [] }));
+    own.profile = { ...profile, projects: [...more, tokens] };
+    const { id } = await candidate();
+    const applicationId = await draftCandidate(id, context());
+    const resume = await prisma().document.findUniqueOrThrow({ where: { applicationId_kind: { applicationId, kind: "RESUME" } }, include: { versions: true } });
+    const onIt = (resume.units as { id: string }[]).map((unit) => unit.id).filter((unitId) => unitId.startsWith("project:"));
+    expect(onIt).toHaveLength(3);
+    // The one about payments at Ledgerly is on it, whatever its place in the profile.
+    expect(onIt).toContain("project:extra-3");
+    expect(resume.trimmed).toHaveLength(2);
+    expect(resume.trimmed).toMatchObject([{ kind: "unit", lessRelevant: true }, { kind: "unit", lessRelevant: true }]);
+    expect(resume.versions[0].state).toMatchObject({ trimmed: [{ lessRelevant: true }, { lessRelevant: true }] });
+    const [message] = await prisma().chatMessage.findMany({ where: { applicationId } });
+    expect(message.text).toContain("Left out 2 projects that fit this job less.");
   });
 
   it("writes it from the profile of the search that first found it, else the first (E24-6)", async () => {

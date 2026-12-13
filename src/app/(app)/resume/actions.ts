@@ -10,6 +10,7 @@ import { loadProfileSettings, saveProfileSettings } from "@/lib/profiles";
 import { DEFAULT_BASE_THEME } from "@/lib/settings";
 import { THEME_FIELDS } from "@/lib/theme-data";
 import { sectionLayoutSchema } from "@/lib/resume-sections";
+import { TAILORING_CAP_MAX } from "@/lib/tailoring-caps";
 import { parseThemeFile, themeFieldsSchema } from "@/lib/theme-file";
 import type { ThemeData } from "@/lib/themes";
 
@@ -60,6 +61,20 @@ export const setBaseResumeLanguage = action(
 /** "Fit to one page" (public issue 69): saved at once; the preview and the PDF squeeze the resume until it fits. */
 export const setFitBaseResume = action(z.object({ profileId, fit: z.boolean() }), async ({ profileId, fit }) => {
   await saveProfileSettings(await ownProfile(profileId), { fitBaseResume: fit });
+  revalidatePath("/resume");
+  return null;
+});
+
+const cap = z.number().int().min(0).max(TAILORING_CAP_MAX);
+
+/**
+ * How many projects, and how many items of each section the user made, a
+ * tailored resume carries (E36-13): the most relevant to the posting, with
+ * the rest under "Left out". 0 keeps them all. It's for resumes tailored
+ * from now on; the ones there stay as they are.
+ */
+export const setTailoringCaps = action(z.object({ profileId, projects: cap.optional(), items: cap.optional() }), async ({ profileId, projects, items }) => {
+  await saveProfileSettings(await ownProfile(profileId), { ...(projects === undefined ? {} : { projectsOnResume: projects }), ...(items === undefined ? {} : { sectionItemsOnResume: items }) });
   revalidatePath("/resume");
   return null;
 });

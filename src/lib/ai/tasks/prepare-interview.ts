@@ -6,17 +6,19 @@ import type { ProfileData } from "@/lib/profile";
 import {
   applicationFacts,
   candidateFacts,
+  guidance,
+  houseStyle,
   jobForPrompt,
   languageRule,
-  NO_EM_DASHES,
   profileForPrompt,
   system,
   truthfulness,
   UNTRUSTED_POSTING,
   type Task,
+  writtenWith,
 } from "./prompt-parts";
 
-const PREPARE_INTERVIEW_VERSION = "prepare-interview@1";
+const PREPARE_INTERVIEW_VERSION = "prepare-interview@2";
 
 // "Getting ready" (E30-6, U3): a short checklist for the next interview,
 // from the job's requirements and the interview, written only when the user
@@ -24,11 +26,11 @@ const PREPARE_INTERVIEW_VERSION = "prepare-interview@1";
 
 const answerSchema = z.object({ items: z.array(z.object({ text: z.string(), why: z.string() })) });
 
-const INSTRUCTIONS = `You write a short checklist to help a candidate get ready for one job interview, as JSON.
+// The format (E39-1): what the answer holds. How many items, how they read and what they're built from is its guidance.
+export const PREPARE_INTERVIEW_FORMAT = `You write a short checklist to help a candidate get ready for one job interview, as JSON.
 
-- items: 4 to 6 things to do before this interview, most useful first. Each text is one short line that starts with a verb, e.g. "Prepare a payments story for the fintech gap".
-- why: 2 to 5 words on where it comes from, e.g. "From a must-have", "For the payments gap", "From the posting".
-- Build them from the job's requirements, the candidate's profile and the interview: a story for a strength the job asks for, an honest answer for a gap, questions to ask the people they'll meet, anything practical about the place or length.
+- items: things to do before this interview, most useful first. Each text is one line.
+- why: where it comes from, e.g. "From a must-have", "For the payments gap", "From the posting".
 - Never suggest claiming experience, skills or credentials the profile doesn't show.`;
 
 export type PrepareInput = {
@@ -43,9 +45,10 @@ export type PrepareInput = {
 
 /** E30-6: the checklist, 6 lines at most. */
 export const prepareInterview: Task<PrepareInput, { text: string; why: string }[]> = async (provider, { profile, extracted, match, interview, facts }, options) => {
+  const instructions = system(PREPARE_INTERVIEW_FORMAT, guidance("prepare-interview", options), truthfulness(options.strict), candidateFacts(profile, facts), languageRule(options.language), UNTRUSTED_POSTING, houseStyle(options));
   const answer = await provider.complete({
     task: "prepare-interview",
-    system: system(INSTRUCTIONS, truthfulness(options.strict), candidateFacts(profile, facts), languageRule(options.language), UNTRUSTED_POSTING, NO_EM_DASHES),
+    system: instructions,
     messages: [
       {
         role: "user",
@@ -65,5 +68,5 @@ export const prepareInterview: Task<PrepareInput, { text: string; why: string }[
     signal: options.signal,
   });
   const items = answer.items.map((item) => ({ text: item.text.trim(), why: item.why.trim() })).filter((item) => item.text);
-  return { data: items.slice(0, 6), promptVersion: PREPARE_INTERVIEW_VERSION };
+  return { data: items.slice(0, 6), promptVersion: writtenWith(PREPARE_INTERVIEW_VERSION, instructions, options) };
 };

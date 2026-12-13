@@ -56,7 +56,7 @@ describe("importExport (E10-6)", () => {
     await importExport(prisma(), file);
     expect(await snapshot()).toBe(before);
     expect(await prisma().documentVersion.count()).toBe(1);
-    expect(await prisma().theme.count({ where: { builtIn: true } })).toBe(12);
+    expect(await prisma().theme.count({ where: { builtIn: true } })).toBe(16);
     expect(await prisma().projectSkill.count()).toBe(3);
     expect(await prisma().fact.count()).toBe(3);
   });
@@ -101,7 +101,7 @@ describe("importExport (E10-6)", () => {
     await prisma().agentSearch.create({ data: { id: "go-search", name: "Go", query: { keywords: "Go", place: "", country: "nl", radiusKm: 50, remoteOnly: false, postedWithin: "any" }, profileId: "backend" } });
     await prisma().startup.create({ data: { id: "go-startup", source: "HN", externalId: "go", company: "Gopher", roles: [], emails: [], links: [], reasons: [], profileId: "backend" } });
     const file = await asFile();
-    expect(file.schemaVersion).toBe(16);
+    expect(file.schemaVersion).toBe(17);
     expect(file.profiles?.map((profile) => profile.name)).toEqual(["Senior Product Designer", "Backend"]);
     await prisma().profile.deleteMany({ where: { id: "backend" } });
 
@@ -191,6 +191,18 @@ describe("importExport (E10-6)", () => {
     expect(await prisma().setting.findMany({ where: { key: { in: ["fitBaseResume", "experienceOrder"] } } })).toEqual([]);
   });
 
+  it("never exports personal tokens, and keeps the install's own through an import (E38-5)", async () => {
+    await prisma().personalToken.create({ data: { name: "Morning script", hash: "c".repeat(64), passwordFingerprint: "fingerprint" } });
+    const file = await asFile();
+    const text = JSON.stringify(file);
+    expect(text).not.toContain("c".repeat(64));
+    expect(text).not.toContain("Morning script");
+    expect(text).not.toMatch(/personalToken/i);
+
+    await importExport(prisma(), file);
+    expect(await prisma().personalToken.findMany({ select: { name: true, hash: true } })).toEqual([{ name: "Morning script", hash: "c".repeat(64) }]);
+  });
+
   it("deletes every background job, since their inputs and results hold the data it replaces", async () => {
     const ledgerly = await prisma().application.findFirstOrThrow({ where: { documents: { some: {} } } });
     await prisma().job.createMany({
@@ -245,19 +257,56 @@ describe("importExport (E10-6)", () => {
     expect(decryptApiKey(saved.value, secret)).toBe("sk-from-file");
   });
 
+  it("carries the employers to leave out, like any other setting (#236)", async () => {
+    await prisma().setting.create({ data: { key: "excludedEmployers", value: JSON.stringify(["Deloitte", "Ernst & Young"]) } });
+    const file = await asFile();
+    expect(file.settings.find((setting: { key: string }) => setting.key === "excludedEmployers")).toBeDefined();
+    await prisma().setting.deleteMany({ where: { key: "excludedEmployers" } });
+    await importExport(prisma(), file);
+    expect(JSON.parse((await prisma().setting.findUniqueOrThrow({ where: { key: "excludedEmployers" } })).value)).toEqual(["Deloitte", "Ernst & Young"]);
+  });
+
+  it("carries a posting's salary as numbers, and reads them from the text of a file from before (E37-3)", async () => {
+    await prisma().posting.create({ data: { source: "JSEARCH", externalId: "paid", salary: "EUR 4,000–5,500 a month", salaryMin: 48000, salaryMax: 66000, salaryCurrency: "EUR", salaryPeriod: "month" } });
+    await prisma().posting.create({ data: { source: "JSEARCH", externalId: "plain", salary: "Competitive" } });
+    const file = await asFile();
+    expect(file.postings.find((posting: { externalId: string }) => posting.externalId === "paid")).toMatchObject({ salaryMin: 48000, salaryMax: 66000, salaryCurrency: "EUR", salaryPeriod: "month" });
+    const select = { externalId: true, salaryMin: true, salaryMax: true, salaryCurrency: true, salaryPeriod: true };
+    const expected = [
+      { externalId: "paid", salaryMin: 48000, salaryMax: 66000, salaryCurrency: "EUR", salaryPeriod: "month" },
+      { externalId: "plain", salaryMin: null, salaryMax: null, salaryCurrency: "", salaryPeriod: "" },
+    ];
+    await prisma().posting.deleteMany();
+    await importExport(prisma(), file);
+    expect(await prisma().posting.findMany({ orderBy: { externalId: "asc" }, select })).toEqual(expected);
+
+    // A file from before has the text only: it's read as a new posting's is.
+    const older = structuredClone(file);
+    for (const posting of older.postings) for (const key of ["salaryMin", "salaryMax", "salaryCurrency", "salaryPeriod"] as const) delete posting[key];
+    await prisma().posting.deleteMany();
+    await importExport(prisma(), older);
+    expect(await prisma().posting.findMany({ orderBy: { externalId: "asc" }, select })).toEqual(expected);
+  });
+
   it("restores Find jobs' postings with their applications, and leaves a missing one unlinked (E14-9)", async () => {
     const ledgerly = await prisma().application.findFirstOrThrow({ where: { documents: { some: {} } } });
     await prisma().posting.create({ data: { source: "JSEARCH", externalId: "job-1", title: "Designer", savedAt: now, applicationId: ledgerly.id } });
-    await prisma().posting.create({ data: { source: "ADZUNA", externalId: "job-2", dismissedAt: now } });
+    await prisma().posting.create({ data: { source: "ADZUNA", externalId: "job-2", dismissedAt: now, dismissReason: "agency role" } });
     const file = await asFile();
     expect(file.postings).toHaveLength(2);
 
     await prisma().posting.deleteMany();
     await importExport(prisma(), file);
-    expect(await prisma().posting.findMany({ orderBy: { externalId: "asc" }, select: { externalId: true, applicationId: true, savedAt: true, dismissedAt: true } })).toEqual([
-      { externalId: "job-1", applicationId: ledgerly.id, savedAt: now, dismissedAt: null },
-      { externalId: "job-2", applicationId: null, savedAt: null, dismissedAt: now },
+    const select = { externalId: true, applicationId: true, savedAt: true, dismissedAt: true, dismissReason: true };
+    expect(await prisma().posting.findMany({ orderBy: { externalId: "asc" }, select })).toEqual([
+      { externalId: "job-1", applicationId: ledgerly.id, savedAt: now, dismissedAt: null, dismissReason: "" },
+      { externalId: "job-2", applicationId: null, savedAt: null, dismissedAt: now, dismissReason: "agency role" },
     ]);
+    // A file from before a dismissal had a reason (E38-4) imports without one.
+    const older = structuredClone(file);
+    for (const posting of older.postings) delete (posting as { dismissReason?: string }).dismissReason;
+    await importExport(prisma(), older);
+    expect(await prisma().posting.findFirstOrThrow({ where: { externalId: "job-2" } })).toMatchObject({ dismissedAt: now, dismissReason: "" });
 
     await importExport(prisma(), { ...file, applications: file.applications.filter((application) => application.id !== ledgerly.id) });
     expect(await prisma().posting.findFirstOrThrow({ where: { externalId: "job-1" } })).toMatchObject({ applicationId: null });
@@ -431,6 +480,44 @@ describe("importExport (E10-6)", () => {
     expect(await prisma().publication.count()).toBe(0);
   });
 
+  it("carries the guidance the user changed, like any other setting (E39-2)", async () => {
+    const guidance = { "write-cover-letter": { text: "Two short paragraphs.", from: 1 }, "house-style": { text: "British spelling.", from: 1 } };
+    await prisma().setting.create({ data: { key: "guidance", value: JSON.stringify(guidance) } });
+    const file = await asFile();
+    expect(file.settings.find((setting: { key: string }) => setting.key === "guidance")).toBeDefined();
+    await prisma().setting.deleteMany({ where: { key: "guidance" } });
+    await importExport(prisma(), file);
+    expect(JSON.parse((await prisma().setting.findUniqueOrThrow({ where: { key: "guidance" } })).value)).toEqual(guidance);
+  });
+
+  it("carries what a version holds besides its units, and reads versions from before 1.16 as having none (E36-9)", async () => {
+    const document = await prisma().document.findFirstOrThrow({ where: { kind: "RESUME" } });
+    const state = { trimmed: null, skillsOf: { "experience:e1": ["s1"] }, copy: { own: true, profile: { basics: { name: "Jane A. Doe" } }, edited: ["header"], added: [] }, copyBefore: { own: false, edited: [], added: [] } };
+    const made = await prisma().documentVersion.create({ data: { documentId: document.id, units: document.units as object, cause: "BY_HAND", detail: "Edited the name and contact details", state } });
+    const file = await asFile();
+    await prisma().documentVersion.deleteMany();
+    await importExport(prisma(), file);
+    expect(await prisma().documentVersion.findUniqueOrThrow({ where: { id: made.id } })).toMatchObject({ cause: "BY_HAND", detail: "Edited the name and contact details", state });
+    const others = await prisma().documentVersion.findMany({ where: { id: { not: made.id } } });
+    expect(others.length).toBeGreaterThan(0);
+    expect(others.every((version) => version.state === null)).toBe(true);
+  });
+
+  it("carries what wrote a version, and reads versions from before 1.16 as not saying (E39-4)", async () => {
+    const document = await prisma().document.findFirstOrThrow({ where: { kind: "COVER_LETTER" } });
+    const made = await prisma().documentVersion.create({ data: { documentId: document.id, units: document.units as object, cause: "REGENERATED", detail: "the letter", writtenWith: "write-cover-letter@8+own" } });
+    const file = await asFile();
+    await prisma().documentVersion.deleteMany();
+    await importExport(prisma(), file);
+    expect(await prisma().documentVersion.findUniqueOrThrow({ where: { id: made.id } })).toMatchObject({ cause: "REGENERATED", writtenWith: "write-cover-letter@8+own" });
+    // A file from before 1.16 has no such field on its versions.
+    const older = structuredClone(file);
+    for (const application of older.applications) for (const entry of application.documents) for (const version of entry.versions ?? []) delete version.writtenWith;
+    await prisma().documentVersion.deleteMany();
+    await importExport(prisma(), older);
+    expect((await prisma().documentVersion.findUniqueOrThrow({ where: { id: made.id } })).writtenWith).toBeNull();
+  });
+
   it("restores custom sections, an application's own order and what it was sent with, and reads files from before them as having none (#297, #298, #299)", async () => {
     await prisma().customSection.create({ data: { profileId: TEST_PROFILE_ID, id: "s1", title: "Awards", format: "LINES", countsAs: "EXTRA_ACTIVITIES" as const, items: { create: [{ id: "i1", title: "Best Paper", link: "example.org", sort: 0 }] } } });
     const application = await prisma().application.findFirstOrThrow();
@@ -441,6 +528,13 @@ describe("importExport (E10-6)", () => {
     await importExport(prisma(), file);
     expect(await prisma().customSection.findMany({ include: { items: true } })).toEqual(sections);
     expect(await prisma().application.findUniqueOrThrow({ where: { id: application.id } })).toMatchObject({ sections: { order: ["skills"], off: ["custom:s1"] }, frozen });
+
+    // A draft changed by hand has a copy too, with the parts that are its own and nothing a send adds (E36-4).
+    const own = { profile: { basics: { name: "Jane", links: [] }, experience: [{ id: "own-1", role: "Mentor" }] }, edited: ["header"], added: ["experience:own-1"] };
+    await prisma().application.update({ where: { id: application.id }, data: { frozen: own } });
+    const edited = await asFile();
+    await importExport(prisma(), edited);
+    expect((await prisma().application.findUniqueOrThrow({ where: { id: application.id } })).frozen).toEqual(own);
 
     const parsed = parseExport(JSON.stringify({ ...file, schemaVersion: 8, profile: { ...file.profile, customSections: undefined } }));
     expect(parsed).toMatchObject({ ok: true, data: { schemaVersion: 8, profile: { customSections: [] } } });

@@ -62,6 +62,35 @@ describe("runSearch (E22-4)", () => {
     expect(await prisma().postingFind.count({ where: { searchId: kept.id } })).toBe(2);
   });
 
+  it("leaves out employers on the user's list before anything is kept, and says how many (#236)", async () => {
+    await useJSearch();
+    // The fixture: Ledgerly and Northwind Studio.
+    await saveSettings({ excludedEmployers: ["Ledgerly"] });
+    stubFetch(() => json(jsearchV2Page));
+    const result = await runSearch(query, { wait: true });
+    const id = result.ok ? result.id : "";
+    expect(await prisma().postingSearch.findUniqueOrThrow({ where: { id } })).toMatchObject({ found: 1, portals: [{ id: "JSEARCH", status: "done", found: 1, employers: 1 }] });
+    // Never kept, so there's nothing for the job agent or anyone to score.
+    expect((await prisma().posting.findMany({ select: { company: true } })).map((posting) => posting.company)).toEqual(["Northwind Studio"]);
+    const opened = await loadSearch(id);
+    expect(opened?.postings.map((posting) => posting.company)).toEqual(["Northwind Studio"]);
+    expect(opened?.portals[0].employers).toBe(1);
+
+    // The list is read at each search: without the name, the next one brings Ledgerly.
+    await saveSettings({ excludedEmployers: [] });
+    const again = await runSearch({ ...query, keywords: "designer again" }, { wait: true });
+    const againId = again.ok ? again.id : "";
+    expect((await loadSearch(againId))?.postings.map((posting) => posting.company).sort()).toEqual(["Ledgerly", "Northwind Studio"]);
+
+    // A kept search opened again goes by the list as it is now: Ledgerly, stored before the name was added back, is left out,
+    // unless the user saved it.
+    await saveSettings({ excludedEmployers: ["Ledgerly"] });
+    expect((await loadSearch(againId))?.postings.map((posting) => posting.company)).toEqual(["Northwind Studio"]);
+    const ledgerly = await prisma().posting.findFirstOrThrow({ where: { company: "Ledgerly" } });
+    await prisma().posting.update({ where: { id: ledgerly.id }, data: { savedAt: new Date() } });
+    expect((await loadSearch(againId))?.postings.map((posting) => posting.company).sort()).toEqual(["Ledgerly", "Northwind Studio"]);
+  });
+
   it("asks every portal switched on, skipping one that doesn't cover the country, and one failing never fails the rest", async () => {
     await saveSettings({
       portals: { JSEARCH: { on: true, fields: {}, acceptedAt: null }, FREEHIRE: { on: true, fields: {}, acceptedAt: null }, ADZUNA: { on: true, fields: { appId: "a" }, acceptedAt: null } },

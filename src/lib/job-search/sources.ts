@@ -166,6 +166,7 @@ export const knownPortals = (): { id: string; name: string }[] => [
  */
 export function sourceInfo(id: string): SourceInfo {
   if (id === PASTED_SOURCE) return { ...unlisted(id), name: "Pasted", description: "Pasted into New application and saved for later." };
+  if (id === ADDED_SOURCE) return { ...unlisted(id), name: "Added by you", description: "Added by hand in Positions." };
   const updated = UPDATED.get(id);
   if (updated) return updated.info;
   if (Object.hasOwn(SOURCE_INFO, id)) return SOURCE_INFO[id];
@@ -178,6 +179,9 @@ const unlisted = (id: string): SourceInfo => ({ name: id, description: "", tag: 
 
 /** The source of a posting pasted into New application and saved for later (E31-3, decided 17 November 2026): no portal searches it. */
 export const PASTED_SOURCE = "PASTED";
+
+/** The source of a position added by hand in Positions (E40-2, plan K2): no portal searches it either. */
+export const ADDED_SOURCE = "ADDED";
 
 /** FreeHire's public catalogue; DOSSIER_FREEHIRE_URL can name a self-hosted one instead. */
 export const FREEHIRE_URL = (builtInPortal("FREEHIRE")!.fields.find((field) => field.type === "server") as { default: string }).default;

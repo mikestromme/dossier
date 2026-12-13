@@ -18,6 +18,7 @@ import {
   loadFullText,
   removeJobSearch,
   restorePosting,
+  saveDismissReason,
   runJobSearch,
   savePostingForLater,
   showMorePostings,
@@ -50,6 +51,7 @@ vi.mock("./actions", () => ({
   unsavePosting: vi.fn(),
   dismissFoundPosting: vi.fn(),
   restorePosting: vi.fn(),
+  saveDismissReason: vi.fn(),
   splitSameJob: vi.fn(),
   moveBackPostings: vi.fn(),
   removeArchivedPostings: vi.fn(),
@@ -61,7 +63,7 @@ const countries = [
   { code: "fr", name: "France" },
 ];
 const query = { ...EMPTY_QUERY, keywords: "product designer", place: "Hamburg", country: "de" };
-const state: PostingState = { postingId: null, new: false, saved: false, dismissed: false, applicationId: null, score: null, scores: [], foundOn: [{ portal: "JSEARCH", url: "" }], archived: false, stillListedAt: null, agentSearches: [], agent: null };
+const state: PostingState = { postingId: null, new: false, saved: false, dismissed: false, dismissReason: "", applicationId: null, score: null, scores: [], foundOn: [{ portal: "JSEARCH", url: "" }], archived: false, stillListedAt: null, agentSearches: [], agent: null };
 
 const posting = (id: string, extra: Partial<ShownPosting> = {}): ShownPosting => ({
   source: "JSEARCH",
@@ -164,6 +166,46 @@ describe("the search form", () => {
     await userEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(runJobSearch).toHaveBeenCalledWith({ query: { ...query, radiusKm: 50, remoteOnly: true } });
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/jobs?found=run-2", { scroll: false }));
+  });
+
+  describe("Pays at least (E37-4)", () => {
+    const pay = () => within(screen.getByRole("search", { name: "Search postings" })).getByLabelText("Pays at least");
+    const option = (name: string) => within(screen.getByRole("group", { name: "When a posting…" })).getByLabelText(name);
+
+    it("asks for an amount a year in the country's currency, and keeps postings without a salary or in another currency to start", async () => {
+      renderScreen();
+      expect(pay()).toHaveValue("");
+      expect(pay()).toHaveAccessibleDescription("A year, in EUR: the currency of the country you search in. Nothing is converted.");
+      // Its options come with an amount.
+      expect(screen.queryByRole("group", { name: "When a posting…" })).not.toBeInTheDocument();
+      await userEvent.type(pay(), "60000");
+      expect(pay()).toHaveValue("60,000");
+      expect(option("only reaches it at the top of its range, keep it")).not.toBeChecked();
+      expect(option("says no salary, keep it")).toBeChecked();
+      expect(option("pays in another currency, keep it")).toBeChecked();
+      await userEvent.click(screen.getByRole("button", { name: "Search" }));
+      expect(runJobSearch).toHaveBeenLastCalledWith({ query: { ...query, payMin: 60000 } });
+    });
+
+    it("takes the top of a range, and leaves out what says no salary or pays in another currency, when asked", async () => {
+      renderScreen();
+      await userEvent.type(pay(), "72500");
+      await userEvent.click(option("only reaches it at the top of its range, keep it"));
+      await userEvent.click(option("says no salary, keep it"));
+      await userEvent.click(option("pays in another currency, keep it"));
+      await userEvent.click(screen.getByRole("button", { name: "Search" }));
+      expect(runJobSearch).toHaveBeenLastCalledWith({ query: { ...query, payMin: 72500, payReach: true, payNeedsSalary: true, payNeedsCurrency: true } });
+    });
+
+    it("asks nothing about pay once the amount is cleared, whatever its options said", async () => {
+      renderScreen();
+      await userEvent.type(pay(), "50000");
+      await userEvent.click(option("says no salary, keep it"));
+      await userEvent.clear(pay());
+      expect(screen.queryByRole("group", { name: "When a posting…" })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Search" }));
+      expect(runJobSearch).toHaveBeenLastCalledWith({ query });
+    });
   });
 
   it("shows what went wrong, with Try again when the source isn't answering", async () => {
@@ -306,6 +348,35 @@ describe("the results", () => {
     await userEvent.click(screen.getByRole("button", { name: "Bring back" }));
     expect(restorePosting).toHaveBeenCalledWith({ source: "JSEARCH", externalId: "a", saved: false });
     expect(await screen.findByText("Nothing dismissed. Postings you dismiss never come back, from any search, and wait here.")).toBeInTheDocument();
+  });
+
+  it("shows why a posting was dismissed, and gives, changes or takes away the reason (E38-4)", async () => {
+    vi.mocked(saveDismissReason).mockImplementation(async ({ reason }) => ({ ok: true, data: { reason: reason.trim() } }));
+    renderScreen({ ...showing("dismissed", [posting("a", { state: { ...state, dismissed: true, dismissReason: "agency role" } }), posting("b", { state: { ...state, dismissed: true } })], { dismissed: 2 }) });
+    expect(screen.getByRole("button", { name: /^Designer a/ })).toHaveTextContent("Reason: agency role");
+    expect(screen.getByRole("button", { name: /^Designer b/ })).not.toHaveTextContent("Reason:");
+    expect(screen.getByText("agency role", { selector: "span" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Change the reason" }));
+    const field = screen.getByRole("textbox", { name: "Why you dismissed it" });
+    expect(field).toHaveValue("agency role");
+    expect(field).toHaveAttribute("maxlength", "200");
+    await userEvent.clear(field);
+    await userEvent.type(field, "too junior ");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(saveDismissReason).toHaveBeenCalledWith({ source: "JSEARCH", externalId: "a", reason: "too junior " });
+    expect(await screen.findByRole("button", { name: /^Designer a/ })).toHaveTextContent("Reason: too junior");
+
+    // Taken away with an empty one; Cancel leaves it as it was.
+    await userEvent.click(screen.getByRole("button", { name: "Change the reason" }));
+    await userEvent.clear(screen.getByRole("textbox", { name: "Why you dismissed it" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("No reason given.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add a reason" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Why you dismissed it" }), "never mind");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("No reason given.")).toBeInTheDocument();
+    expect(saveDismissReason).toHaveBeenCalledTimes(2);
   });
 
   it("says when a dismiss didn't work", async () => {
@@ -474,8 +545,9 @@ describe("the positions library (E22-5)", () => {
     expect(tabs[0]).toHaveAttribute("aria-current", "page");
     expect(tabs[2]).toHaveAttribute("href", "/jobs?show=saved");
     expect(tabs[5]).toHaveAttribute("href", "/jobs?tab=archive");
-    for (const label of ["Found by", "Portal", "Posted within", "Covers", "Sort"]) expect(screen.getByRole("button", { name: new RegExp(`^${label}: `) })).toBeInTheDocument();
+    for (const label of ["Found by", "Portal", "Posted within", "Covers", "Estimate", "Salary", "Sort"]) expect(screen.getByRole("button", { name: new RegExp(`^${label}: `) })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Covers: any" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Salary: any" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sort: Best fit" })).toBeInTheDocument();
   });
 
@@ -494,6 +566,59 @@ describe("the positions library (E22-5)", () => {
     expect(router.push).toHaveBeenLastCalledWith("/jobs?covers=half", { scroll: false });
     await choose("Sort", "Newest");
     expect(router.push).toHaveBeenLastCalledWith("/jobs?sort=new", { scroll: false });
+  });
+
+  it("filters by salary: at least an amount a year, in the currency of the country searched, or any (E37-5)", async () => {
+    renderScreen();
+    await userEvent.click(screen.getByRole("button", { name: "Salary: any" }));
+    // The search is in Germany, so the amounts are in euros.
+    // The one that's on carries a tick.
+    expect(screen.getAllByRole("menuitemradio").map((option) => option.textContent?.replace("✓", ""))).toEqual([
+      "any", "at least EUR 30,000", "at least EUR 40,000", "at least EUR 50,000", "at least EUR 60,000", "at least EUR 70,000", "at least EUR 80,000", "at least EUR 100,000", "at least EUR 120,000", "at least EUR 150,000",
+    ]);
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "at least EUR 60,000" }));
+    expect(router.push).toHaveBeenLastCalledWith("/jobs?salary=60000&salaryIn=EUR", { scroll: false });
+  });
+
+  it("filters by the fit estimate: at least an amount out of 100, or any (#530)", async () => {
+    renderScreen();
+    await userEvent.click(screen.getByRole("button", { name: "Estimate: any" }));
+    expect(screen.getAllByRole("menuitemradio").map((option) => option.textContent?.replace("✓", ""))).toEqual(["any", "at least 50", "at least 60", "at least 70", "at least 80", "at least 90"]);
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "at least 70" }));
+    expect(router.push).toHaveBeenLastCalledWith("/jobs?estimate=70", { scroll: false });
+  });
+
+  it("shows the fit estimate under the ring of a posting the engine scored, and none for an older score (#530)", () => {
+    const breakdown = { factors: [{ factor: "requirements" as const, points: 30, max: 35, reason: "" }], cap: null, requirements: [{ text: "Figma", mustHave: true, covered: true, evidence: null }] };
+    const scored = posting("a", { state: { ...state, score: { score: 72, reasons: [], redFlags: [], breakdown, profileId: "p1", profileName: "" }, scores: [] } });
+    const older = posting("b", { state: { ...state, score: { score: 90, reasons: [], redFlags: [], breakdown, profileId: "p1", profileName: "", older: true }, scores: [] } });
+    renderScreen({ library: { postings: [scored, older], total: 2, more: false } });
+    expect(screen.getByRole("button", { name: /^Designer a/ })).toHaveAccessibleName(/Fit estimate: 72 out of 100$/);
+    expect(screen.getByRole("button", { name: /^Designer b/ })).not.toHaveAccessibleName(/Fit estimate/);
+  });
+
+  it("shows the salary filter that's on, an amount of its own included, and goes back to any", async () => {
+    renderScreen({ filters: { ...DEFAULT_FILTERS, pay: 65000, payCurrency: "GBP" } });
+    await userEvent.click(screen.getByRole("button", { name: "Salary: at least GBP 65,000" }));
+    expect(screen.getByRole("menuitemradio", { name: "at least GBP 65,000" })).toBeChecked();
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "any" }));
+    expect(router.push).toHaveBeenLastCalledWith("/jobs", { scroll: false });
+  });
+
+  it("says which postings stay under the salary filter without a salary as numbers (E37-5)", () => {
+    const pay = { min: 70000, max: 80000, currency: "EUR", period: "year" as const };
+    const library = { postings: [posting("a", { salary: "EUR 70,000–80,000 a year", pay }), posting("b"), posting("c", { salary: "Competitive" })], total: 3, more: false };
+    renderScreen({ library, filters: { ...DEFAULT_FILTERS, pay: 60000, payCurrency: "EUR" } });
+    expect(screen.getByRole("button", { name: /^Designer a/ })).toHaveTextContent("EUR 70,000–80,000 a year");
+    expect(screen.getByRole("button", { name: /^Designer a/ })).not.toHaveTextContent("not as numbers");
+    expect(screen.getByRole("button", { name: /^Designer b/ })).toHaveTextContent("no salary given");
+    expect(screen.getByRole("button", { name: /^Designer c/ })).toHaveTextContent("Competitive (not as numbers)");
+  });
+
+  it("says nothing of the kind while the salary filter is off", () => {
+    renderScreen({ library: { postings: [posting("b"), posting("c", { salary: "Competitive" })], total: 2, more: false } });
+    expect(screen.getByRole("button", { name: /^Designer b/ })).not.toHaveTextContent("no salary given");
+    expect(screen.getByRole("button", { name: /^Designer c/ })).not.toHaveTextContent("not as numbers");
   });
 
   it("marks a new posting, which stops being new once it's opened", async () => {

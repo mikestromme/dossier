@@ -23,6 +23,17 @@ async function withPhoto({ onResumes = true } = {}) {
   }
 }
 
+/** A JPEG's size in pixels, from its start-of-frame segment. */
+function jpegSize(bytes: Buffer): { width: number; height: number } | null {
+  for (let at = 2; at + 9 < bytes.length; ) {
+    if (bytes[at] !== 0xff) return null;
+    const marker = bytes[at + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) return { height: bytes.readUInt16BE(at + 5), width: bytes.readUInt16BE(at + 7) };
+    at += 2 + bytes.readUInt16BE(at + 2);
+  }
+  return null;
+}
+
 const pdfHasImage = async (page: import("@playwright/test").Page, path: string) =>
   (await (await page.request.get(path)).body()).toString("latin1").includes("/Subtype /Image");
 
@@ -45,8 +56,9 @@ test("adds a photo, cropped from the keyboard, and shows it on the base resume a
   await expect(page.getByRole("img", { name: "Your photo" })).toHaveAttribute("src", /^data:image\/jpeg;base64,/);
   await expect(page.getByLabel("Show on resumes")).toBeChecked();
   const [stored] = await sql<{ value: string }>(`SELECT value FROM "ProfileField" WHERE key = 'photo'`);
-  // Drawn anew at 480 × 640, so it's small, and the file's metadata is gone.
+  // Drawn anew at 720 × 960 (E35-12), so it's small, and the file's metadata is gone.
   expect(stored.value.length).toBeLessThan(200_000);
+  expect(jpegSize(Buffer.from(stored.value.split(",")[1], "base64"))).toEqual({ width: 720, height: 960 });
 
   await page.goto("/resume");
   const resume = page.getByRole("article", { name: "Resume" });
@@ -76,7 +88,7 @@ test("takes the theme builder's shape and position", async ({ page }) => {
   await withPhoto();
   await page.goto("/resume");
   await page.getByRole("tab", { name: "Customize" }).click();
-  await page.getByRole("radiogroup", { name: "Photo", exact: true }).getByRole("radio", { name: "Portrait" }).click();
+  await page.getByRole("radiogroup", { name: "Photo", exact: true }).getByRole("radio", { name: "Portrait", exact: true }).click();
   const positions = page.getByRole("radiogroup", { name: "Photo position" });
   // Editorial has no sidebar to put it in.
   await expect(positions.getByRole("radio")).toHaveText(["End of the header", "Start of the header", "Above the name"]);
@@ -134,7 +146,7 @@ test("keeps the photo off resumes, and puts it on one application's", async ({ p
 test("removes the photo, and Undo puts it back", async ({ page }) => {
   await withPhoto({ onResumes: false });
   await page.goto("/profile");
-  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.getByRole("button", { name: "Add a photo" })).toBeVisible();
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByRole("img", { name: "Your photo" })).toBeVisible();
@@ -143,7 +155,7 @@ test("removes the photo, and Undo puts it back", async ({ page }) => {
   // As it was: still off resumes.
   await expect(page.getByLabel("Show on resumes")).not.toBeChecked();
 
-  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(page.getByRole("button", { name: "Add a photo" })).toBeVisible();
   await expect.poll(async () => (await sql(`SELECT key FROM "ProfileField" WHERE key LIKE 'photo%'`)).length).toBe(0);
 });

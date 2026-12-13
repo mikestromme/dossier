@@ -9,7 +9,8 @@ import localFont from "next/font/local";
 // Static faces, one file per weight, never variable fonts: Chromium's PDF
 // printer can't embed a variable font and draws its glyphs as Type 3
 // outlines instead, which other viewers and parsers read wrongly (public
-// issues 64 and 67). Documents use 400 to 700; the UI's lighter weights fall
+// issues 64 and 67). Documents use 400 to 700, and 800 for a theme's large
+// name (E35-6), in the families that have it; the UI's lighter weights fall
 // back to 400.
 
 /** UI text. */
@@ -155,6 +156,7 @@ const inter = localFont({
     { path: "./inter/Inter-Medium.woff2", weight: "500" },
     { path: "./inter/Inter-SemiBold.woff2", weight: "600" },
     { path: "./inter/Inter-Bold.woff2", weight: "700" },
+    { path: "./inter/Inter-ExtraBold.woff2", weight: "800" },
   ],
   variable: "--typeface-inter",
   fallback: ["Helvetica", "Arial", "sans-serif"],
@@ -193,6 +195,34 @@ const spaceGrotesk = localFont({
     { path: "./space-grotesk/SpaceGrotesk-Bold.woff2", weight: "700" },
   ],
   variable: "--typeface-space-grotesk",
+  fallback: ["Helvetica", "Arial", "sans-serif"],
+  preload: false,
+});
+
+/** A geometric sans, for themes with large capitals (E35-6). */
+const jost = localFont({
+  src: [
+    { path: "./jost/Jost-Regular.woff2", weight: "400" },
+    { path: "./jost/Jost-Medium.woff2", weight: "500" },
+    { path: "./jost/Jost-SemiBold.woff2", weight: "600" },
+    { path: "./jost/Jost-Bold.woff2", weight: "700" },
+    { path: "./jost/Jost-ExtraBold.woff2", weight: "800" },
+  ],
+  variable: "--typeface-jost",
+  fallback: ["Helvetica", "Arial", "sans-serif"],
+  preload: false,
+});
+
+/** Archivo at its widest, for wide capitals (E35-6). */
+const archivoWide = localFont({
+  src: [
+    { path: "./archivo/ArchivoExpanded-Regular.woff2", weight: "400" },
+    { path: "./archivo/ArchivoExpanded-Medium.woff2", weight: "500" },
+    { path: "./archivo/ArchivoExpanded-SemiBold.woff2", weight: "600" },
+    { path: "./archivo/ArchivoExpanded-Bold.woff2", weight: "700" },
+    { path: "./archivo/ArchivoExpanded-ExtraBold.woff2", weight: "800" },
+  ],
+  variable: "--typeface-archivo-wide",
   fallback: ["Helvetica", "Arial", "sans-serif"],
   preload: false,
 });
@@ -313,8 +343,10 @@ const notoSansSc = localFont({
 });
 
 /**
- * The dashboard's daily note (E27-1, #523): Caveat, hand-written. UI only,
- * never in a document, so it's a Latin subset and isn't preloaded (see README.md).
+ * Caveat, hand-written: the dashboard's daily note (E27-1, #523), and the
+ * headline of a theme that sets it in handwriting (E35-4). A Latin subset,
+ * so a headline in another script falls back to the theme's body font; it
+ * isn't preloaded (see README.md).
  */
 const caveat = localFont({
   src: [{ path: "./caveat/Caveat-Medium.woff2", weight: "500" }],
@@ -339,6 +371,8 @@ export const fontVariables = [
   manrope,
   workSans,
   spaceGrotesk,
+  jost,
+  archivoWide,
   jetbrainsMono,
   greekSerif,
   greekSans,

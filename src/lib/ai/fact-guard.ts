@@ -163,6 +163,21 @@ export function guardUnits(units: Unit[], sources: FactSources): Unit[] {
   });
 }
 
+/**
+ * What an application's own documents say that the guard has nothing against
+ * (E36-12): the text of every part that isn't marked "check this". A part
+ * written or changed by hand is one, since an edit by hand takes its marks
+ * off, so what the user wrote on a resume or a letter backs a later rewrite
+ * of it, and isn't marked. A part that is marked backs nothing, so a detail
+ * nobody could find doesn't vouch for itself.
+ */
+export function ownText(units: readonly Unit[]): string {
+  return units
+    .filter((unit) => !unit.unverified?.length)
+    .map((unit) => unit.text)
+    .join("\n");
+}
+
 /** The sources for checking a generation for this profile and posting, and the facts given for the application (APP-15). */
 export function guardSources(
   profile: ProfileData,

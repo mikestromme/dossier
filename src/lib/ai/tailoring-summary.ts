@@ -1,5 +1,5 @@
 import type { Tone } from "@/generated/prisma/enums";
-import type { Match, Unit } from "@/lib/application-data";
+import type { Match, Trimmed, Unit } from "@/lib/application-data";
 import { isParagraph } from "@/lib/letter-frame";
 import { sameName, type ProfileData } from "@/lib/profile";
 import { inEditorOrder, skillNamesIn } from "@/lib/skill-groups";
@@ -27,6 +27,7 @@ export function tailoringSummary({
   match,
   resume,
   letter,
+  leftOut = [],
   tone,
   note,
   references,
@@ -39,6 +40,8 @@ export function tailoringSummary({
   match: Match;
   resume: Unit[];
   letter: Unit[];
+  /** What tailoring left out of the resume as less relevant to this job (E36-13). */
+  leftOut?: Trimmed;
   tone: Tone;
   note: string;
   /** Whether the tailored resume includes references, and why not when it doesn't. */
@@ -81,6 +84,8 @@ export function tailoringSummary({
   const publications = resume.filter((entry) => entry.id.startsWith("publication:")).length;
   if (publications > 0) list.push(`Kept your ${publications === 1 ? "publication" : `${publications} publications`} word for word`);
   if (resume.some((entry) => isCustomUnit(entry.id))) list.push("Kept your own sections word for word");
+  const lessRelevant = leftOutLine(leftOut);
+  if (lessRelevant) list.push(lessRelevant);
 
   const skills = skillNamesIn(unit("skills")?.text ?? "");
   const profileSkills = inEditorOrder(profile.skills).map((skill) => skill.name);
@@ -121,7 +126,18 @@ export function tailoringSummary({
 
   return showChanges
     ? { intro: `Here's what I tailored for ${where}:`, list, foot }
-    : { intro: `${readyLine(resume.length > 0, letter.length > 0)} for ${where} ${resume.length > 0 && letter.length > 0 ? "are" : "is"} ready.`, list: [], foot };
+    : // Parts missing from the resume are said either way: that isn't wording.
+      { intro: `${readyLine(resume.length > 0, letter.length > 0)} for ${where} ${resume.length > 0 && letter.length > 0 ? "are" : "is"} ready.`, list: lessRelevant ? [lessRelevant] : [], foot };
+}
+
+/** "Left out 2 projects and 3 items of your own sections…", for what tailoring chose not to put on the resume; null for none. */
+function leftOutLine(leftOut: Trimmed): string | null {
+  const ids = leftOut.flatMap((cut) => (cut.kind === "unit" && cut.lessRelevant ? [cut.unit.id] : []));
+  const projects = ids.filter((id) => id.startsWith("project:")).length;
+  const items = ids.length - projects;
+  if (ids.length === 0) return null;
+  const counted = [projects > 0 && (projects === 1 ? "one project" : `${projects} projects`), items > 0 && (items === 1 ? "one item of your own sections" : `${items} items of your own sections`)].filter(Boolean);
+  return `Left out ${counted.join(" and ")} that ${ids.length === 1 ? "fits" : "fit"} this job less. “Put back”, above the resume, brings ${ids.length === 1 ? "it" : "any of them"} back`;
 }
 
 /** "Your tailored resume and cover letter", or only the one written (#367). */

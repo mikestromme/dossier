@@ -66,6 +66,15 @@ describe("the board (E9-2)", () => {
     expect(within(column("Sent")).getByRole("link", { name: "Sent as a list" })).toHaveAttribute("href", "/applications?status=sent&view=list");
   });
 
+  it("says on a draft's card that it's only tracked, with Mark as sent as its button (E40-1)", () => {
+    open({ rows: [...rows, row("tracked", { company: "Northwind", role: "Designer", status: "DRAFT", docs: { resume: false, letter: false }, tracked: true, match: null })] });
+    const drafts = column("Draft");
+    expect(within(drafts).getByText("No documents · tracking only")).toBeInTheDocument();
+    expect(within(drafts).getByRole("link", { name: "Mark as sent for Designer, Northwind" })).toHaveAttribute("href", "/applications/tracked?start=mark-sent");
+    // The other draft has its documents and says nothing of the kind.
+    expect(within(drafts).getAllByText("No documents · tracking only")).toHaveLength(1);
+  });
+
   it("opens a folded lane on a click, and has them all open when Closed is on show", async () => {
     const user = userEvent.setup();
     const { unmount } = open();

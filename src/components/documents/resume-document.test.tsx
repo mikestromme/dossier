@@ -20,15 +20,227 @@ describe("ResumeDocument", () => {
     expect(container.firstChild).toMatchSnapshot();
   });
 
+  it("draws a layer for every sheet only in a theme that paints to the paper's edge (E35-1)", () => {
+    const page = () => screen.getByRole("article", { name: "Resume" });
+    const { rerender } = render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
+    expect(page().className).not.toMatch(/bleed|edgeBar/);
+    expect(page().querySelector("[class*=sheetLayer]")).toBeNull();
+    expect(page().style.getPropertyValue("--sheet-bg")).toBe("");
+    expect(page().style.getPropertyValue("--pad-start")).toBe("");
+
+    rerender(<ResumeDocument theme={{ ...theme("editorial"), highlight: "#f6b27a", pageStyle: "TINT" }} profile={profile} paper="A4" today={today} />);
+    expect(page().className).toMatch(/bleed/);
+    expect(page().className).not.toMatch(/edgeBar/);
+    // Behind the text, and not for screen readers.
+    expect(page().firstElementChild).toHaveAttribute("aria-hidden", "true");
+    expect(page().firstElementChild!.className).toMatch(/sheetLayer/);
+    expect(page().style.getPropertyValue("--sheet-bg")).toBe("#fdf1e7");
+
+    rerender(<ResumeDocument theme={{ ...theme("editorial"), edgeBar: true }} profile={profile} paper="A4" today={today} />);
+    expect(page().className).toMatch(/bleed/);
+    expect(page().className).toMatch(/edgeBar/);
+    expect(page().style.getPropertyValue("--sheet-bg")).toBe("");
+    expect(page().style.getPropertyValue("--pad-start")).toBe("78");
+    expect(page().style.getPropertyValue("--bar-width")).toBe("26");
+  });
+
+  it("draws a large name as big as its longest word allows, a word per line (E35-3)", () => {
+    const name = () => screen.getByRole("heading", { level: 1 });
+    const { rerender } = render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
+    expect(name().className).not.toMatch(/nameLarge/);
+    expect(name().style.getPropertyValue("--name-size")).toBe("");
+
+    rerender(<ResumeDocument theme={{ ...theme("editorial"), nameStyle: "LARGE" }} profile={profile} paper="A4" today={today} />);
+    // The same text, for readers and parsers: the lines come from its width.
+    expect(name()).toHaveTextContent("Jane Doe");
+    expect(name().className).toMatch(/nameLarge/);
+    expect(name().className).toMatch(/nameStacked/);
+    expect(name().className).not.toMatch(/nameCaps/);
+    expect(name().style.getPropertyValue("--name-size")).toBe("78");
+    expect(name().style.getPropertyValue("--name-weight")).toBe("800");
+
+    const long = { ...profile, basics: { ...profile.basics, name: "Alexandra Maria Papadopoulou de la Cruz" } };
+    rerender(<ResumeDocument theme={{ ...theme("editorial"), nameStyle: "LARGE_CAPS" }} profile={long} paper="A4" today={today} />);
+    expect(name().className).toMatch(/nameCaps/);
+    // More than three words wrap as text does, at a size its longest word fits.
+    expect(name().className).not.toMatch(/nameStacked/);
+    expect(Number(name().style.getPropertyValue("--name-size"))).toBeLessThan(78);
+  });
+
+  it("draws the sidebar as a dark panel, and two columns of nearly the same width (E35-3)", () => {
+    const page = () => screen.getByRole("article", { name: "Resume" });
+    const dark = { ...theme("modern"), sidebarStyle: "DARK" as const, highlight: "#f6b27a" };
+    const { rerender } = render(<ResumeDocument theme={dark} profile={profile} paper="A4" today={today} />);
+    expect(page().className).toMatch(/darkSidebar/);
+    expect(page().className).not.toMatch(/tintedSidebar/);
+    const panel = screen.getByRole("heading", { name: "Contact" }).closest("section")!.parentElement!;
+    expect(panel.className).toMatch(/sidebarPanel/);
+    expect(page().style.getPropertyValue("--sidebar-width")).toBe("150");
+
+    // Folded into one column, as a tailored resume is unless it keeps the theme's layout: no panel.
+    rerender(<ResumeDocument theme={dark} profile={profile} paper="A4" layout="SINGLE" today={today} />);
+    expect(page().className).not.toMatch(/darkSidebar/);
+    expect(document.querySelector("[class*=sidebarPanel]")).toBeNull();
+
+    rerender(<ResumeDocument theme={{ ...theme("modern"), layout: "COLUMNS" }} profile={profile} paper="A4" today={today} />);
+    expect(page().className).toMatch(/split/);
+    expect([page().style.getPropertyValue("--sidebar-width"), page().style.getPropertyValue("--sidebar-gap")]).toEqual(["216", "34"]);
+    expect(sectionTitles().slice(0, 3)).toEqual(["Contact", "Skills", "Languages"]);
+  });
+
+  it("hands the header, and a sidebar's Contact block, to whoever draws the parts (E36-5)", () => {
+    const parts: string[] = [];
+    const renderPart = ({ id, className, children }: { id: string; className?: string; children: React.ReactNode }) => {
+      parts.push(id);
+      return (
+        <div data-part={id} className={className}>
+          {children}
+        </div>
+      );
+    };
+    // One column: the header holds the contact details too.
+    const { unmount } = render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" renderPart={renderPart} today={today} />);
+    expect(parts).toEqual(["header"]);
+    expect(document.querySelector('[data-part="header"]')).toHaveTextContent(profile.basics.email);
+    unmount();
+
+    // With a sidebar, they're its first block, which is a part of its own.
+    parts.length = 0;
+    render(<ResumeDocument theme={theme("modern")} profile={profile} paper="A4" renderPart={renderPart} today={today} />);
+    expect(parts.sort()).toEqual(["contact", "header"]);
+    expect(document.querySelector('[data-part="header"]')).toHaveTextContent(profile.basics.name);
+    expect(document.querySelector('[data-part="header"]')).not.toHaveTextContent(profile.basics.email);
+    expect(document.querySelector('[data-part="contact"]')).toHaveTextContent(profile.basics.email);
+  });
+
+  it("prints the header in a header element when nobody else draws it", () => {
+    render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
+    expect(screen.getByRole("heading", { level: 1 }).closest("header")).not.toBeNull();
+    expect(document.querySelector("[data-part]")).toBeNull();
+  });
+
+  it("prints each entry's skills unless Settings or the resume itself says no (E36-3)", () => {
+    const lines = () => document.querySelectorAll("[class*=entrySkills]").length;
+    const { rerender } = render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
+    expect(lines()).toBeGreaterThan(0);
+    // Settings → Documents off: no line.
+    rerender(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" entrySkills={false} today={today} />);
+    expect(lines()).toBe(0);
+    // The resume's own choice wins, either way.
+    rerender(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" entrySkills={false} sections={{ order: [], off: [], entrySkills: true }} today={today} />);
+    expect(lines()).toBeGreaterThan(0);
+    rerender(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" entrySkills sections={{ order: [], off: [], entrySkills: false }} today={today} />);
+    expect(lines()).toBe(0);
+    expect(screen.getByRole("heading", { name: "Skills" })).toBeInTheDocument();
+  });
+
+  describe("language levels (E35-5)", () => {
+    const section = () => screen.getByRole("heading", { name: "Languages" }).parentElement!;
+    const rows = () => within(section()).queryAllByRole("listitem").map((row) => row.textContent);
+
+    it("keeps one line of words unless the theme draws levels", () => {
+      render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
+      expect(rows()).toEqual([]);
+      expect(section()).toHaveTextContent("Dutch: Native · English: Fluent (C2) · German: Intermediate (B1)");
+    });
+
+    it("draws a row per language with five dots, and the level still in words", () => {
+      render(<ResumeDocument theme={{ ...theme("editorial"), languageStyle: "DOTS" }} profile={profile} paper="A4" today={today} />);
+      expect(rows()).toEqual(["DutchNative", "EnglishFluent (C2)", "GermanIntermediate (B1)"]);
+      const dots = [...section().querySelectorAll("[class*=dots]")];
+      expect(dots.map((row) => row.querySelectorAll("[class*=dotOn]").length)).toEqual([5, 5, 2]);
+      expect(dots.every((row) => row.getAttribute("aria-hidden") === "true" && row.children.length === 5)).toBe(true);
+    });
+
+    it("draws a mark on a line, or a small table, in the document's language", () => {
+      const { rerender } = render(<ResumeDocument theme={{ ...theme("editorial"), languageStyle: "LINE" }} profile={profile} paper="A4" today={today} />);
+      const lines = [...section().querySelectorAll<HTMLElement>("[class*=levelLine]")];
+      expect(lines.map((line) => line.style.getPropertyValue("--share"))).toEqual(["5", "5", "2"]);
+
+      rerender(<ResumeDocument theme={{ ...theme("editorial"), languageStyle: "TABLE" }} profile={profile} paper="A4" language="German" today={today} />);
+      expect(screen.getByRole("heading", { name: "Sprachen" }).parentElement!.querySelector("ul")!.className).toMatch(/languageTable/);
+      expect(within(screen.getByRole("heading", { name: "Sprachen" }).parentElement!).getAllByRole("listitem")[0]).toHaveTextContent(/^Dutch/);
+    });
+
+    it("shows a line written by hand on a tailored resume as it is", () => {
+      const units = demoResumeUnits().map((unit) => (unit.id === "languages" ? { ...unit, text: "Dutch and English, some German" } : unit));
+      render(<ResumeDocument theme={{ ...theme("editorial"), languageStyle: "DOTS" }} profile={profile} units={units} paper="A4" today={today} />);
+      expect(rows()).toEqual([]);
+      expect(section()).toHaveTextContent("Dutch and English, some German");
+    });
+
+    it("sets bold underlined titles in the document's ink", () => {
+      render(<ResumeDocument theme={{ ...theme("editorial"), headingStyle: "BOLD_RULE" }} profile={profile} paper="A4" today={today} />);
+      expect(screen.getByRole("article", { name: "Resume" }).className).toMatch(/headingBold/);
+    });
+  });
+
+  describe("ornaments (E35-4)", () => {
+    const page = () => screen.getByRole("article", { name: "Resume" });
+    const word = () => page().querySelector("[class*=verticalWord]");
+
+    it("sets the document's own name on its side, in its language, or the word the theme carries", () => {
+      const worded = { ...theme("editorial"), verticalWord: true };
+      const { rerender } = render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
+      expect(word()).toBeNull();
+
+      rerender(<ResumeDocument theme={worded} profile={profile} paper="A4" today={today} />);
+      expect(word()).toHaveTextContent("Resume");
+      // Read last, and not announced: the page is named "Resume" already.
+      expect(page().lastElementChild).toBe(word()!.parentElement);
+      expect(word()!.parentElement).toHaveAttribute("aria-hidden", "true");
+      expect(word()!.parentElement!.className).toMatch(/firstSheet/);
+      // It sits in the margin, so the document prints to the paper's edge.
+      expect(page().className).toMatch(/bleed/);
+
+      rerender(<ResumeDocument theme={worded} profile={profile} paper="A4" language="German" today={today} />);
+      expect(word()).toHaveTextContent("Lebenslauf");
+
+      rerender(<ResumeDocument theme={{ ...worded, word: "Hello," }} profile={profile} paper="A4" language="German" today={today} />);
+      expect(word()).toHaveTextContent("Hello,");
+    });
+
+    it("leaves the word out where a line can't be set on its side", () => {
+      const worded = { ...theme("editorial"), verticalWord: true };
+      const { rerender } = render(<ResumeDocument theme={worded} profile={profile} paper="A4" language="Arabic" today={today} />);
+      expect(page()).toHaveAttribute("dir", "rtl");
+      expect(word()).toBeNull();
+      for (const language of ["Chinese (Simplified)", "Japanese", "Korean"]) {
+        rerender(<ResumeDocument theme={worded} profile={profile} paper="A4" language={language} today={today} />);
+        expect(word(), language).toBeNull();
+      }
+    });
+
+    it("draws a glow only with a highlight, a quote mark on the summary, and the headline in handwriting", () => {
+      const glow = () => page().querySelector("[class*=glow]");
+      const { rerender } = render(<ResumeDocument theme={{ ...theme("editorial"), glow: true }} profile={profile} paper="A4" today={today} />);
+      expect(glow()).toBeNull();
+      expect(page().className).not.toMatch(/bleed|quoteMark|scriptHeadline/);
+
+      rerender(<ResumeDocument theme={{ ...theme("editorial"), glow: true, highlight: "#ffe04a", quoteMark: true, scriptHeadline: true }} profile={profile} paper="A4" today={today} />);
+      expect(glow()!.parentElement).toHaveAttribute("aria-hidden", "true");
+      expect(page().className).toMatch(/bleed/);
+      expect(page().className).toMatch(/quoteMark/);
+      expect(page().className).toMatch(/scriptHeadline/);
+      // In the text, the name still comes before the headline.
+      const header = screen.getByRole("heading", { level: 1 }).parentElement!;
+      expect(header.firstElementChild).toBe(screen.getByRole("heading", { level: 1 }));
+      expect(header.children[1]).toHaveTextContent(profile.basics.headline);
+
+      // Without a headline there's nothing to write by hand.
+      const quiet = { ...profile, basics: { ...profile.basics, headline: "" } };
+      rerender(<ResumeDocument theme={{ ...theme("editorial"), scriptHeadline: true }} profile={quiet} paper="A4" today={today} />);
+      expect(page().className).not.toMatch(/scriptHeadline/);
+    });
+  });
+
   it("puts contact details in the header of single-column layouts", () => {
     render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" today={today} />);
-    expect(screen.getByText("jane.doe@example.com").closest("p")?.textContent).toBe(
-      "jane.doe@example.com  ·  +31 6 1234 5678  ·  Rotterdam, Netherlands  ·  example.com  ·  linkedin.com/in/janedoe-example",
-    );
-    // Email and web addresses open, with the address as the text; the phone and the place stay text (#369).
+    expect(screen.getByText("jane.doe@example.com").closest("p")?.textContent).toBe("jane.doe@example.com  ·  +31 6 1234 5678  ·  Rotterdam, Netherlands  ·  Website  ·  LinkedIn");
+    // The email address opens and stays the address; a link shows as what it's called and opens its address (E36-2); the phone and the place stay text (#369).
     expect(screen.getByRole("link", { name: "jane.doe@example.com" })).toHaveAttribute("href", "mailto:jane.doe@example.com");
-    expect(screen.getByRole("link", { name: "example.com" })).toHaveAttribute("href", "https://example.com/");
-    expect(screen.getByRole("link", { name: "linkedin.com/in/janedoe-example" })).toHaveAttribute("href", "https://linkedin.com/in/janedoe-example");
+    expect(screen.getByRole("link", { name: "Website" })).toHaveAttribute("href", "https://example.com/");
+    expect(screen.getByRole("link", { name: "LinkedIn" })).toHaveAttribute("href", "https://linkedin.com/in/janedoe-example");
     expect(screen.queryByRole("link", { name: /Rotterdam|\+31/ })).toBeNull();
     expect(sectionTitles()).toEqual(["Profile", "Experience", "Projects", "Education", "Certifications", "Publications", "Skills", "Languages"]);
   });
@@ -37,7 +249,15 @@ describe("ResumeDocument", () => {
     render(<ResumeDocument theme={theme("modern")} profile={profile} paper="A4" today={today} />);
     expect(sectionTitles()).toEqual(["Contact", "Skills", "Languages", "Profile", "Experience", "Projects", "Education", "Certifications", "Publications"]);
     const contact = screen.getByRole("heading", { name: "Contact" }).parentElement!;
-    expect(within(contact).getAllByRole("listitem").map((item) => item.textContent)).toContain("example.com");
+    expect(within(contact).getAllByRole("listitem").map((item) => item.textContent)).toContain("LinkedIn");
+  });
+
+  it("shows links as their short addresses on a resume that asks for that (E36-2)", () => {
+    render(<ResumeDocument theme={theme("editorial")} profile={profile} paper="A4" sections={{ order: [], off: [], links: "ADDRESS" }} today={today} />);
+    expect(screen.getByText("jane.doe@example.com").closest("p")?.textContent).toBe(
+      "jane.doe@example.com  ·  +31 6 1234 5678  ·  Rotterdam, Netherlands  ·  example.com  ·  linkedin.com/in/janedoe-example",
+    );
+    expect(screen.getByRole("link", { name: "linkedin.com/in/janedoe-example" })).toHaveAttribute("href", "https://linkedin.com/in/janedoe-example");
   });
 
   it("renders a sidebar theme in a single column when asked", () => {
@@ -54,7 +274,7 @@ describe("ResumeDocument", () => {
   });
 
   it("leaves out the tinted panel when the sidebar has nothing in it", () => {
-    const noContacts = { email: "", phone: "", city: "", country: "", website: "", linkedin: "", showAge: false };
+    const noContacts = { email: "", phone: "", city: "", country: "", links: [], showAge: false };
     const empty = { ...profile, basics: { ...profile.basics, ...noContacts }, skills: [], languages: [] };
     const { container } = render(<ResumeDocument theme={theme("studio")} profile={empty} paper="A4" today={today} />);
     expect(container.innerHTML).not.toMatch(/sidebarPanel/);
@@ -331,6 +551,29 @@ describe("ResumeDocument", () => {
       expect(within(column).getByRole("heading", { name: "Contact" })).toBeInTheDocument();
       expect(photo()!.className).toMatch(/photoRounded/);
       expect(photo()!.style.getPropertyValue("--photo-width")).toBe("104");
+    });
+
+    it("draws the shapes and the large size of E35-3: an arch, a circle on a disc, and as wide as its sidebar", () => {
+      const arch = render(<ResumeDocument theme={{ ...theme("editorial"), photoShape: "ARCH", photoSize: "LARGE" }} profile={withPhoto} paper="A4" today={today} />);
+      expect(photo()!.className).toMatch(/photoArch/);
+      expect(photo()!.className).toMatch(/photoLarge/);
+      expect([photo()!.style.getPropertyValue("--photo-width"), photo()!.style.getPropertyValue("--photo-height")]).toEqual(["168", "224"]);
+      arch.unmount();
+
+      // The disc is a box of its own around the photo, in the photo's place in the header.
+      const disc = render(<ResumeDocument theme={{ ...theme("signal"), photoShape: "DISC", highlight: "#ffc83a" }} profile={withPhoto} paper="A4" today={today} />);
+      const box = photo()!.parentElement!;
+      expect(box.className).toMatch(/photoDisc/);
+      expect(box.parentElement!.tagName).toBe("HEADER");
+      expect(box.parentElement!.firstElementChild).toBe(box);
+      expect(photo()!.className).toMatch(/photoCircle/);
+      expect(box.style.getPropertyValue("--photo-width")).toBe("80");
+      expect(screen.getByRole("article", { name: "Resume" }).style.getPropertyValue("--highlight")).toBe("#ffc83a");
+      disc.unmount();
+
+      render(<ResumeDocument theme={{ ...theme("modern"), layout: "COLUMNS", photoShape: "ROUNDED_PORTRAIT", photoSize: "LARGE" }} profile={withPhoto} paper="A4" today={today} />);
+      expect(photo()!.className).toMatch(/photoRounded/);
+      expect([photo()!.style.getPropertyValue("--photo-width"), photo()!.style.getPropertyValue("--photo-height")]).toEqual(["216", "288"]);
     });
 
     it("moves from the sidebar to the end of the header in a single column", () => {

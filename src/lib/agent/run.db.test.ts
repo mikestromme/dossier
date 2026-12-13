@@ -297,6 +297,21 @@ describe("runAgentScan (E16-3)", () => {
     expect((await loadSettings()).agentRuns).toEqual([{ at: now.toISOString(), manual: false, message: "1 new posting is waiting for a look.", sourceRequests: 1, sourceRequestAts: [expect.any(String)], sourceRequestPortals: ["JSEARCH"], searches: [expect.objectContaining({ searchName: "My search", found: 3, fresh: 3, error: null })] }]);
   });
 
+  it("drops employers on the user's list before scoring, so no AI call is spent on them, and says how many (#236)", async () => {
+    // The page holds Company a, b and c.
+    await saveSettings({ excludedEmployers: ["Company b", "Company c"] });
+    const run = context();
+    const result = await runAgentScan({ manual: false }, run, now);
+    expect(run.steps).toEqual(["Searching for new postings", "Scoring 1 posting"]);
+    expect(result).toMatchObject({ found: 1, fresh: 1, scored: 1, message: "1 new posting is waiting for a look. 2 left out by your employer list." });
+    // Only the one that stayed was scored or kept.
+    expect((await prisma().agentCandidate.findMany()).map((candidate) => candidate.externalId)).toEqual(["a"]);
+    expect((await prisma().postingScore.findMany()).map((row) => row.externalId)).toEqual(["a"]);
+    expect((await prisma().posting.findMany()).map((row) => row.company)).toEqual(["Company a"]);
+    // The run's record says so too.
+    expect((await loadSettings()).agentRuns[0]).toMatchObject({ message: "1 new posting is waiting for a look. 2 left out by your employer list.", searches: [{ portals: [{ employers: 2 }] }] });
+  });
+
   it("keeps what it finds but scores nothing until the profile's levels are chosen, and says so (E24-3)", async () => {
     await prisma().profile.update({ where: { id: TEST_PROFILE_ID }, data: { levelFrom: null, levelTo: null } });
     const result = await runAgentScan({ manual: false }, context(), now);

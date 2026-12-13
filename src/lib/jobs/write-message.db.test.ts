@@ -49,7 +49,7 @@ describe("writeMessageJob (E30-7, E30-8)", () => {
     const mock = new MockProvider({ reply: () => ({ subject: " Following up ", body: " Hi there. " }) });
     provider.current = mock;
     const draft = await writeMessageJob.run({ applicationId: "app-1", kind: "follow-up" }, context);
-    expect(draft).toMatchObject({ kind: "follow-up", to: "careers@ledgerly.example", subject: "Following up", body: "Hi there.", writtenWith: "write-message@1" });
+    expect(draft).toMatchObject({ kind: "follow-up", to: "careers@ledgerly.example", subject: "Following up", body: "Hi there.", writtenWith: "write-message@2" });
     expect((await prisma().application.findUniqueOrThrow({ where: { id: "app-1" } })).messageDraft).toEqual(draft);
     const sent = JSON.stringify(mock.calls[0]);
     expect(sent).toContain("The application was sent Mon 2 Nov.");

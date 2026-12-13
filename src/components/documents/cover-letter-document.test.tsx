@@ -37,6 +37,44 @@ describe("CoverLetterDocument", () => {
     expect(page).toHaveTextContent(/Kind regards,Jane Doe$/);
   });
 
+  it("shows a link in the sender as what it's called, opening its address (E36-2)", () => {
+    const units = [{ id: "sender", label: "Sender", text: "Jane Doe\njane.doe@example.com · [LinkedIn](linkedin.com/in/janedoe-example) · example.com" }, ...demoLetterUnits()];
+    render(<CoverLetterDocument {...letter} units={units} />);
+    expect(screen.getByRole("link", { name: "LinkedIn" })).toHaveAttribute("href", "https://linkedin.com/in/janedoe-example");
+    expect(screen.getByRole("link", { name: "example.com" })).toHaveAttribute("href", "https://example.com/");
+    expect(screen.getByRole("article", { name: "Cover letter" })).not.toHaveTextContent("[LinkedIn]");
+  });
+
+  it("takes a theme's page colour, edge bar and name style, and none of its other ornaments (E35-11)", () => {
+    const theme = (id: string) => BUILT_IN_THEMES.find((entry) => entry.id === id)!;
+    const page = () => screen.getByRole("article", { name: "Cover letter" });
+    const { rerender } = render(<CoverLetterDocument {...letter} />);
+    expect(page().className).not.toMatch(/bleed/);
+    expect(screen.getByText("Jane Doe", { selector: "[class*=senderName]" }).className).not.toMatch(/senderNameLarge/);
+
+    // Poster: the page fades down, the name is large; no photo, word, quote mark or dark panel.
+    rerender(<CoverLetterDocument {...letter} theme={theme("poster")} />);
+    expect(page().className).toMatch(/bleed/);
+    expect(page().className).not.toMatch(/split|darkSidebar|quoteMark|scriptHeadline/);
+    expect(page().style.getPropertyValue("--sheet-bg")).toMatch(/^linear-gradient\(180deg/);
+    expect(page().firstElementChild!.className).toMatch(/sheetLayer/);
+    expect(page().querySelector("[class*=verticalWord], [class*=glow], img")).toBeNull();
+    const name = screen.getByText("Jane Doe", { selector: "[class*=senderName]" });
+    expect(name.className).toMatch(/senderNameLarge/);
+    expect(name.className).not.toMatch(/senderNameCaps/);
+
+    // Spine: the bar on every sheet, the name in capitals.
+    rerender(<CoverLetterDocument {...letter} theme={theme("spine")} />);
+    expect(page().className).toMatch(/edgeBar/);
+    expect(page().style.getPropertyValue("--pad-start")).toBe("78");
+    expect(screen.getByText("Jane Doe", { selector: "[class*=senderName]" }).className).toMatch(/senderNameCaps/);
+
+    // Halo's glow and handwriting stay on the resume.
+    rerender(<CoverLetterDocument {...letter} theme={theme("halo")} />);
+    expect(page().querySelector("[class*=glow]")).toBeNull();
+    expect(page().style.getPropertyValue("--sheet-bg")).toMatch(/^#/);
+  });
+
   it("puts the sender on the banner of a banner theme, in a single column whatever the theme's layout", () => {
     const sidebarTheme = BUILT_IN_THEMES.find((theme) => theme.id === "console")!;
     render(<CoverLetterDocument {...letter} theme={{ ...sidebarTheme, headerStyle: "BANNER" }} />);
@@ -74,6 +112,26 @@ describe("CoverLetterDocument", () => {
     );
     expect(screen.getByRole("article", { name: "Cover letter" })).toHaveAttribute("dir", "rtl");
     expect(screen.getByRole("article", { name: "Cover letter" })).toHaveAttribute("lang", "fa");
+  });
+});
+
+describe("parts left out of a letter (E36-8)", () => {
+  it("draws none of them, whether the letter stores them or shows them from the profile", () => {
+    const { container, rerender } = render(<CoverLetterDocument {...letter} leftOut={["date", "greeting", "recipient"]} />);
+    const parts = () => [...container.querySelectorAll("[data-unit]")].map((part) => part.getAttribute("data-unit"));
+    expect(parts()).toEqual(["sender", ...demoLetterUnits().map((unit) => unit.id), "sign-off", "signature"]);
+    expect(screen.queryByText("Dear Ledgerly team,")).not.toBeInTheDocument();
+    expect(screen.queryByText("27 September 2026")).not.toBeInTheDocument();
+
+    rerender(<CoverLetterDocument {...letter} leftOut={["sender", "sign-off"]} />);
+    expect(parts()).toEqual(["date", "recipient", "greeting", ...demoLetterUnits().map((unit) => unit.id), "signature"]);
+    expect(screen.queryByText("Warm regards,")).not.toBeInTheDocument();
+  });
+
+  it("closes with nothing when both the sign-off and the name are left out", () => {
+    const { container } = render(<CoverLetterDocument {...letter} leftOut={["sign-off", "signature"]} />);
+    expect(container.querySelector("[class*=signOff]")).toBeNull();
+    expect(container.querySelector('[data-unit="greeting"]')).not.toBeNull();
   });
 });
 

@@ -12,7 +12,7 @@ import type { RequestContext } from "./adapter";
 import { cached, remember } from "./cache";
 import { JobSearchError, jobSearchError } from "./errors";
 import { fitsExperience } from "./experience";
-import { postingKey, type FoundPosting, type JobSource, type SearchPage, type SearchQuery } from "./search";
+import { fitsPay, postingKey, type FoundPosting, type JobSource, type SearchPage, type SearchQuery } from "./search";
 import { sourceCovers } from "./sources";
 
 // Searching the chosen job source from the server (E14-1). Results are
@@ -59,7 +59,8 @@ export async function searchPostings(
   if (hit) return hit;
   const found = await logged(() => adapter.search(query, credentials, next, context));
   // Postings clearly for another level go (public issue 59); ones that don't say stay.
-  const page = { ...found, postings: found.postings.filter((posting) => fitsExperience(posting, query)) };
+  // So do those that pay under what the search asks for (E37-4): they never enter Positions, and so are never scored.
+  const page = { ...found, postings: found.postings.filter((posting) => fitsExperience(posting, query) && fitsPay(posting, query)) };
   remember(key, page);
   return page;
 }

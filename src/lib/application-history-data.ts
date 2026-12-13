@@ -8,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 export async function loadHistory(applicationId: string, messages: readonly { id: string; role: "USER" | "AI"; text: string; edits: unknown; writtenWith: string | null; createdAt: Date; undone: boolean }[]): Promise<HistoryEntry[]> {
   const versions = await prisma.documentVersion.findMany({
     where: { document: { applicationId } },
-    select: { id: true, cause: true, detail: true, createdAt: true, document: { select: { kind: true } } },
+    select: { id: true, cause: true, detail: true, writtenWith: true, createdAt: true, document: { select: { kind: true } } },
   });
   return historyFeed({
     versions: versions.map(({ document, ...version }) => ({ ...version, document: document.kind })),

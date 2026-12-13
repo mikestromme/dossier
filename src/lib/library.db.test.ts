@@ -64,6 +64,64 @@ describe("the positions library (E22-5)", () => {
     expect(await countLibrary()).toEqual({ open: 3, new: 3, saved: 0, applied: 0, dismissed: 0, archived: 0 });
   });
 
+  it("keeps what a search found with its salary as numbers, and takes them from the same job on another portal (E37-3)", async () => {
+    const first = await search();
+    await keepFound(first.id, "JSEARCH", [
+      posting("paid", { salary: "EUR 60,000–75,000 a year", pay: { min: 60000, max: 75000, currency: "EUR", period: "year" } }),
+      posting("text", { salary: "$45/hr" }),
+      posting("none"),
+    ], { now });
+    const kept = async (id: string) => prisma().posting.findFirstOrThrow({ where: { externalId: id }, select: { salary: true, salaryMin: true, salaryMax: true, salaryCurrency: true, salaryPeriod: true } });
+    expect(await kept("paid")).toEqual({ salary: "EUR 60,000–75,000 a year", salaryMin: 60000, salaryMax: 75000, salaryCurrency: "EUR", salaryPeriod: "year" });
+    expect(await kept("text")).toEqual({ salary: "$45/hr", salaryMin: 93600, salaryMax: 93600, salaryCurrency: "USD", salaryPeriod: "hour" });
+    expect(await kept("none")).toEqual({ salary: "", salaryMin: null, salaryMax: null, salaryCurrency: "", salaryPeriod: "" });
+
+    // Found again with a salary it didn't have: the text and the numbers come together.
+    await keepFound(first.id, "JSEARCH", [posting("none", { salary: "GBP 50,000 a year", pay: { min: 50000, max: 50000, currency: "GBP", period: "year" } })], { now });
+    expect(await kept("none")).toEqual({ salary: "GBP 50,000 a year", salaryMin: 50000, salaryMax: 50000, salaryCurrency: "GBP", salaryPeriod: "year" });
+  });
+
+  it("hides what pays under the Salary filter's amount and removes nothing; without numbers, or in another currency, stays (E37-5)", async () => {
+    const first = await search();
+    const eur = (min: number, max: number) => ({ min, max, currency: "EUR", period: "year" as const });
+    await keepFound(first.id, "JSEARCH", [
+      posting("under", { salary: "EUR 40,000–50,000 a year", pay: eur(40000, 50000) }),
+      posting("over", { salary: "EUR 70,000–80,000 a year", pay: eur(70000, 80000) }),
+      posting("none"),
+      posting("text", { salary: "Competitive" }),
+      posting("dollars", { salary: "USD 30,000 a year", pay: { min: 30000, max: 30000, currency: "USD", period: "year" } }),
+    ], { now });
+    const shown = async (pay: number | null, payCurrency = "EUR") => ids((await listLibrary({ ...DEFAULT_FILTERS, sort: "new", pay, payCurrency }, { now })).postings).sort();
+    expect(await shown(null)).toEqual(["dollars", "none", "over", "text", "under"]);
+    expect(await shown(60000)).toEqual(["dollars", "none", "over", "text"]);
+    expect(await shown(90000)).toEqual(["dollars", "none", "text"]);
+    // Nothing was removed: any shows them all again.
+    expect(await prisma().posting.count()).toBe(5);
+    expect(await shown(null)).toHaveLength(5);
+    // Its page count goes by what's shown.
+    expect((await listLibrary({ ...DEFAULT_FILTERS, pay: 60000, payCurrency: "EUR" }, { now })).total).toBe(4);
+  });
+
+  it("hides postings of employers on the user's list where they wait to be looked at, as the list is now, and keeps what was saved (#236)", async () => {
+    const { saveSettings } = await import("@/lib/settings-data");
+    const first = await search();
+    await keepFound(first.id, "JSEARCH", [posting("a", { company: "Deloitte Consulting GmbH" }), posting("b", { company: "Northwind" }), posting("c", { company: "Deloitte" }), posting("d", { company: "Honeywell" })], { now });
+    await savePosting(posting("c", { company: "Deloitte" }));
+    const open = async () => listLibrary({ ...DEFAULT_FILTERS, sort: "new" }, { now });
+    expect((await open()).employers).toBe(0);
+
+    await saveSettings({ excludedEmployers: ["Deloitte", "EY"] });
+    const hidden = await open();
+    // "a" is hidden; "c" is Deloitte's too, but saved, so it stays; "EY" isn't in "Honeywell".
+    expect(ids(hidden.postings).sort()).toEqual(["b", "c", "d"]);
+    expect(hidden).toMatchObject({ total: 3, employers: 1 });
+    expect(ids((await listLibrary({ ...DEFAULT_FILTERS, show: "saved" }, { now })).postings)).toEqual(["c"]);
+    // Nothing was removed: without the name, it's back.
+    expect(await prisma().posting.count()).toBe(4);
+    await saveSettings({ excludedEmployers: [] });
+    expect((await open()).total).toBe(4);
+  });
+
   it("filters by what the user did, the portal, how recent and the score", async () => {
     const run = await search();
     await keepFound(run.id, "JSEARCH", [posting("a"), posting("b", { postedAt: "2026-09-01T00:00:00.000Z" }), posting("c")], { now });
@@ -106,6 +164,34 @@ describe("the positions library (E22-5)", () => {
       ["My profile", 90],
       ["Backend", 40],
     ]);
+  });
+
+  it("filters by the fit estimate, at least an amount, by one profile's or each posting's best, and still sorts by coverage (#530)", async () => {
+    const run = await search();
+    await keepFound(run.id, "JSEARCH", [posting("a"), posting("b"), posting("c"), posting("d"), posting("e")], { now });
+    const backend = await prisma().profile.create({ data: { name: "Backend", sort: 1 } });
+    const score = (externalId: string, profileId: string, value: number, hit: number, total: number, scoredWith = "score-posting@3") =>
+      prisma().postingScore.create({ data: { source: "JSEARCH", externalId, profileId, score: value, reasons: [], redFlags: [], scoredWith, breakdown: breakdown(hit, total) } });
+    // "a" covers more but is estimated lower than "b": the estimate filters, coverage still orders.
+    await score("a", TEST_PROFILE_ID, 72, 4, 4);
+    await score("b", TEST_PROFILE_ID, 88, 2, 4);
+    await score("c", TEST_PROFILE_ID, 55, 1, 4);
+    await score("c", backend.id, 91, 3, 4);
+    // One from before the engine, and one without its breakdown: no estimate, so neither passes.
+    await score("d", TEST_PROFILE_ID, 95, 4, 4, "score-posting@2");
+    await prisma().postingScore.create({ data: { source: "JSEARCH", externalId: "e", profileId: TEST_PROFILE_ID, score: 99, reasons: ["Good"], redFlags: [], scoredWith: "claude-chat", breakdown: undefined } });
+
+    const order = async (change: Partial<typeof DEFAULT_FILTERS>) => ids((await listLibrary({ ...DEFAULT_FILTERS, ...change }, { now })).postings);
+    // Each posting's best is its best coverage's, so c's is Backend's 91. Best fit still orders by coverage: a 4/4, c 3/4, b 2/4.
+    expect(await order({ estimate: 70 })).toEqual(["a", "c", "b"]);
+    expect(await order({ estimate: 80 })).toEqual(["c", "b"]);
+    // By the first profile's scores only: c's 55 doesn't pass.
+    expect(await order({ estimate: 70, fits: TEST_PROFILE_ID })).toEqual(["a", "b"]);
+    // By Backend's scores only: c's 91.
+    expect(await order({ estimate: 80, fits: backend.id })).toEqual(["c"]);
+    expect(await order({ estimate: 100 })).toEqual([]);
+    // Any: everything, scored or not.
+    expect((await order({})).toSorted()).toEqual(["a", "b", "c", "d", "e"]);
   });
 
   it("shows an agent run's several searches together, best fit first, from its notification's link (E26-4)", async () => {

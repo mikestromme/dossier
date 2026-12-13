@@ -61,6 +61,8 @@ describe("Adzuna search", () => {
         place: "Hamburg, Deutschland",
         remote: null,
         salary: "EUR 70,000–85,000 a year (estimated)",
+        // As numbers too (E37-3): Adzuna gives them, a year.
+        pay: { min: 70000, max: 85000, currency: "EUR", period: "year" },
         postedAt: "2026-09-29T09:15:00.000Z",
         url: "https://www.adzuna.de/land/ad/4721394012?se=abc&utm_medium=api&utm_source=dossier&v=1",
         via: "",

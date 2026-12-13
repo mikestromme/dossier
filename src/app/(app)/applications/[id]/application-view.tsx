@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useOptimistic, useRef, useState, useTransition } from "react";
 
-import { plainUnit, type UnitRenderer } from "@/components/documents/document-page";
+import { plainUnit, type PartRenderer, type SectionRenderer, type UnitRenderer } from "@/components/documents/document-page";
 import { DocumentPreview } from "@/components/documents/document-preview";
 import { DownloadPdfButton } from "@/components/documents/download-pdf-button";
 import { TailoredLetter, TailoredResume } from "@/components/documents/tailored-documents";
@@ -19,7 +19,7 @@ import {
   type PaperSize,
   type Tone,
 } from "@/generated/prisma/enums";
-import { matchScore, type Match, type Requirement, type Unit } from "@/lib/application-data";
+import { matchScore, SIGN_OFF_UNIT, type Match, type Requirement, type Unit } from "@/lib/application-data";
 import type { ApplicationFlag } from "@/lib/application-flag";
 import type { HistoryEntry } from "@/lib/application-history";
 import type { MessageDraft, MessageKind } from "@/lib/message-draft";
@@ -29,7 +29,8 @@ import { cn } from "@/lib/cn";
 import { EMAIL_UNITS, WRITTEN_EMAIL_UNITS } from "@/lib/application-email";
 import { documentLabels } from "@/lib/document-labels";
 import { copyText } from "@/lib/copy-text";
-import { defaultFrame, isFrameUnit, isParagraph, letterText, withFrame, WRITTEN_FRAME_UNITS } from "@/lib/letter-frame";
+import { defaultFrame, isFrameUnit, isParagraph, leftOutOf, letterText, withFrame, withoutLeftOut, WRITTEN_FRAME_UNITS } from "@/lib/letter-frame";
+import type { ActionResult } from "@/lib/action";
 import type { ActivityEntry } from "@/lib/activity";
 import type { DocumentData } from "@/lib/application-documents";
 import { retry } from "@/lib/jobs/actions";
@@ -42,9 +43,15 @@ import type { WriteEmailResult } from "@/lib/jobs/write-email";
 import type { FactItem, ProfileData } from "@/lib/profile";
 import type { RefineSuggestions } from "@/lib/refine-suggestions";
 import { resumeContent, sectionsWithContent } from "@/lib/resume-content";
-import { inSidebar, sectionName, type SectionLayout } from "@/lib/resume-sections";
+import { inSidebar, sectionName, sectionOfUnit, shownSkillIds, type SectionLayout } from "@/lib/resume-sections";
 import { hasSidebar, type ThemeData } from "@/lib/themes";
 import { TONES } from "@/lib/tones";
+import { headerOf, partOfUnit, titleLineOf, type HeaderEdit, type TitleLine } from "@/lib/own-edits";
+import type { EditedPart } from "@/lib/profile-update";
+import { ENTRY_SECTIONS, entryKindOf, type NewEntry } from "@/lib/own-entries";
+import { partKey } from "@/lib/own-parts";
+import type { CustomSectionFormat } from "@/generated/prisma/enums";
+import { unitMoved, unitsBySection } from "@/lib/unit-order";
 import { cleanUnitText, isVerbatimUnit, unitName } from "@/lib/unit-text";
 
 import {
@@ -62,12 +69,15 @@ import {
   saveUnit,
   sendMessage,
   addApplicationSection,
+  addLetterParagraph,
+  editEntryDetails,
+  editResumeHeader,
+  moveUnit,
   followBaseSections,
   setApplicationSections,
   setApplicationTheme,
   setFollowThemeLayout,
   setShowPhoto,
-  undoUpdateFromProfile,
   updateFromProfile,
   startRegenerating,
   startWritingEmail,
@@ -100,12 +110,29 @@ import { TrimmedNotice } from "./trimmed-notice";
 
 import { aboutWords, type Tab } from "./tabs";
 import { UnitFrame } from "./unit-frame";
+import { AddEntryForm, HeaderEditor, NewSectionForm, ParagraphForm, TitleLineEditor, type EntrySkill, type FromProfile } from "./details-editor";
+import { addEntryFromProfile, addPartToProfile, addResumeEntry, addResumeSection } from "./part-actions";
+import { useEntryDrag } from "./use-entry-drag";
+import { PartFrame, SectionFrame } from "./part-frame";
 import { HistoryPanel, undoIds } from "./history-panel";
 import type { EmailView } from "@/lib/google/inbox-data";
 
 
 /** A unit on the page: its document and id, e.g. "RESUME summary". */
 const keyOf = (kind: DocumentKind, unitId: string) => `${kind} ${unitId}`;
+
+/** What a new entry is called in the Sections menu (E36-7), by the built-in section it goes in. */
+const NEW_ENTRY_NAMES: Record<string, string> = {
+  experience: "A role",
+  volunteering: "A volunteering role",
+  projects: "A project",
+  education: "A degree or course",
+  certifications: "A certificate",
+  publications: "A publication",
+};
+/** The Sections menu's "A section of its own", among the keys of what can be added. */
+const OWN_SECTION = "section";
+
 const splitKey = (key: string) => {
   const space = key.indexOf(" ");
   return [key.slice(0, space) as DocumentKind, key.slice(space + 1)] as const;
@@ -182,6 +209,8 @@ export type ApplicationViewProps = {
     /** The Photo switch (#224); null follows the profile's "Show on resumes". */
     showPhoto: boolean | null;
     archived: boolean;
+    /** Only tracked (E40-1): no documents, and the AI never read its posting; its next step is to send it. */
+    tracked?: boolean;
     /** A job agent draft not approved yet (#195): it isn't in Applications. */
     awaitingReview?: boolean;
     /** The next interview, while in Interview (E9-9). */
@@ -229,12 +258,18 @@ export type ApplicationViewProps = {
   sections: SectionLayout;
   /** It has its own order, rather than following the base resume's. */
   ownSections: boolean;
-  /** It was sent, so changes to the profile no longer reach it (#299). */
-  sent: boolean;
-  /** "Update from profile" would change what the resume shows (#301). */
+  /** It's drawn from its own copy of the profile, so changes to the profile no longer reach it: it was sent (#299), or a part was changed on it by hand (E36-4). */
+  ownCopy: "sent" | "edited" | null;
+  /** "Update from profile" would change what the resume shows (#301), or has parts to ask about. */
   canUpdate: boolean;
+  /** The parts edited by hand here that the profile has differently now (E36-10). */
+  editedParts: EditedPart[];
   /** The sections the profile has content for, and their names, for the Sections menu. */
   baseSections: { key: string; name: string }[];
+  /** The entries the profile has and this resume doesn't hold, with the section each belongs to (E36-7). */
+  fromProfile: (FromProfile & { section: string })[];
+  /** The parts this resume added, which its profile doesn't have (E36-7), as its copy marks them. */
+  ownParts: string[];
   /** The email to send the application with (Email tab), once it's written. */
   email: Unit[] | null;
   /** The email being written, e.g. since before a reload. */
@@ -254,6 +289,8 @@ export type ApplicationViewProps = {
   dateFormat: DateFormat;
   /** Settings → "Include references", when the posting asks for them (SET-9). */
   includeReferences: boolean;
+  /** Settings → "Show each entry's skills" (E36-3), as it was when the resume was sent; its sections can say otherwise. */
+  entrySkills: boolean;
   /** The date on the letter, at UTC midnight. */
   letterDate: Date;
   /** "Check again" running (E30-1), e.g. since before a reload. */
@@ -303,9 +340,12 @@ export function ApplicationView({
   baseThemeId,
   sections,
   ownSections,
-  sent,
+  ownCopy,
   canUpdate,
+  editedParts,
   baseSections,
+  fromProfile,
+  ownParts,
   email,
   writingEmail,
   writingDocuments = { resume: null, letter: null },
@@ -317,6 +357,7 @@ export function ApplicationView({
   paper,
   dateFormat,
   includeReferences,
+  entrySkills,
   letterDate,
   checkingRequirements = null,
   initialTab,
@@ -340,6 +381,9 @@ export function ApplicationView({
   const letterTheme = themeChoice ?? letter?.theme;
   const [, startTransition] = useTransition();
   const [editing, setEditing] = useState<string | null>(null);
+  // The header's or a title line's form that's open (E36-5): "header", "contact" or a resume unit's id; and whether it's saving.
+  const [detailsOf, setDetailsOf] = useState<string | null>(null);
+  const [savingDetails, setSavingDetails] = useState(false);
   // Texts being saved, shown in place until the page has the saved version.
   const [saving, showSaving] = useOptimistic(NOTHING_SAVING, (texts, { key, text }: { key: string; text: string }) => ({
     ...texts,
@@ -464,27 +508,21 @@ export function ApplicationView({
   const changeSections = (next: SectionLayout) =>
     startTransition(async () => {
       showSections(next);
-      toastResult(await setApplicationSections({ id: application.id, order: next.order, off: next.off, titles: next.titles }));
+      toastResult(await setApplicationSections({ id: application.id, order: next.order, off: next.off, titles: next.titles, links: next.links, entrySkills: next.entrySkills }));
     });
   const addSection = (key: string) =>
     startTransition(async () => {
       toastResult(await addApplicationSection({ id: application.id, key }));
     });
-  const updateProfile = () =>
+  /** "Update from profile": `take` are the parts edited by hand here that take the profile's version after all (E36-10). */
+  const updateProfile = (take: string[] = []) =>
     startTransition(async () => {
-      const result = toastResult(await updateFromProfile({ id: application.id }));
+      const result = toastResult(await updateFromProfile({ id: application.id, take }));
       if (!result.ok) return;
-      const previous = result.data;
-      if (!previous) return void toast("This resume already matches your profile.");
-      toast("Updated from your profile.", {
-        action: {
-          label: "Undo",
-          onClick: async () => {
-            const undone = toastResult(await undoUpdateFromProfile({ id: application.id, ...previous }));
-            if (undone.ok) toast("Put the resume back as it was.");
-          },
-        },
-      });
+      if (!result.data) return void toast(editedParts.length > 0 ? "Kept what you changed here. Nothing else in your profile was new." : "This resume already matches your profile.");
+      const { undo } = result.data;
+      // Undo goes back to the version before (E36-9), with what was edited here as it was.
+      toast("Updated from your profile.", undo ? { action: { label: "Undo", onClick: () => void goBack([undo], "Put the resume back as it was.") } } : undefined);
     });
   const followBase = () =>
     startTransition(async () => {
@@ -903,20 +941,23 @@ export function ApplicationView({
     void send(`Address “${requirement}” honestly in the letter, without claiming I have it.`, DocumentKind.COVER_LETTER);
   };
 
-  /** "Put back" something left out by hand (#217), or by the page limit of earlier versions (E10-10). */
-  const putBack = (index: number) =>
+  /** "Put back" something left out by hand (#217), or by the page limit of earlier versions (E10-10); on the letter too (E36-8). */
+  const putBack = (index: number, document: "RESUME" | "COVER_LETTER" = DocumentKind.RESUME) =>
     startTransition(async () => {
-      const result = await putBackTrimmed({ id: application.id, index });
+      const result = await putBackTrimmed({ id: application.id, index, document });
       if (!result.ok) return toast(result.error);
       toast("Put back.");
     });
 
-  /** "Leave out" on a part of the tailored resume (#217), with Undo on the toast. */
-  const leaveOut = (unit: Unit) =>
+  /**
+   * "Leave out" on a part of the tailored resume (#217) or of the letter (E36-8), with Undo on the
+   * toast. A part an older letter only shows is left out with the text it shows.
+   */
+  const leaveOut = (unit: Unit, document: "RESUME" | "COVER_LETTER" = DocumentKind.RESUME, stored = true) =>
     startTransition(async () => {
-      const result = await leaveOutUnit({ id: application.id, unitId: unit.id });
+      const result = await leaveOutUnit({ id: application.id, unitId: unit.id, document, ...(stored ? {} : { shown: unit.text }) });
       if (!result.ok) return toast(result.error);
-      toast(`Left out: ${unit.label}.`, { action: { label: "Undo", onClick: () => putBack(result.data.index) } });
+      toast(`Left out: ${unit.label}.`, { action: { label: "Undo", onClick: () => putBack(result.data.index, document) } });
     });
 
   /**
@@ -954,6 +995,195 @@ export function ApplicationView({
     toast(said);
   };
 
+  /**
+   * Saves the header or a title line on this application alone (E36-5), with
+   * Undo on the toast: the profile is never changed from here.
+   */
+  const saveDetails = async (save: () => Promise<ActionResult<{ undo: string | null } | null>>) => {
+    setSavingDetails(true);
+    const result = await save();
+    setSavingDetails(false);
+    if (!result.ok) return void toast(result.error);
+    setDetailsOf(null);
+    const undo = result.data?.undo;
+    if (!result.data) return;
+    // Undo goes back to the version before this change (E36-9), which the history has too.
+    toast("Changed on this resume. Your profile stays as it is.", undo ? { action: { label: "Undo", onClick: () => void goBack([undo], "Undone. It's in the history if you want it back.") } } : undefined);
+  };
+  const saveHeader = (header: HeaderEdit) => void saveDetails(() => editResumeHeader({ id: application.id, ...header }));
+  const saveEntryDetails = (unitId: string, line: TitleLine, skills?: string[]) => void saveDetails(() => editEntryDetails({ id: application.id, unitId, line, skills }));
+  const detailsOpen = (key: string) => ({ open: detailsOf === key, onOpenChange: (open: boolean) => !savingDetails && setDetailsOf(open ? key : null) });
+
+  /** "Add to my profile too" on a part this resume added (E36-7): the one way anything here reaches the profile. */
+  const addToProfile = async (unitId: string) => {
+    setSavingDetails(true);
+    const result = await addPartToProfile({ id: application.id, unitId });
+    setSavingDetails(false);
+    if (!result.ok) return void toast(result.error);
+    setDetailsOf(null);
+    toast("Added to your profile too.");
+  };
+  // A part that was just added (E36-7): the page scrolls to it once it's drawn, and it glows for a moment.
+  const added = useRef<string | null>(null);
+  useEffect(() => {
+    const part = added.current && document.querySelector(`[data-unit="${CSS.escape(added.current)}"]`);
+    if (!part) return;
+    added.current = null;
+    part.scrollIntoView?.({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }, [resume?.units]);
+  const reveal = (unitId: string) => {
+    added.current = unitId;
+    flashing.start([keyOf(DocumentKind.RESUME, unitId)]);
+  };
+  /** What a new part's toast says, with the way to the profile for one that has a part of its own. */
+  const addedToast = (unitId: string | null) =>
+    toast("Added to this resume. Your profile doesn't have it.", unitId ? { action: { label: "Add to my profile too", onClick: () => void addToProfile(unitId) } } : undefined);
+
+  /**
+   * "Add" on a section (E36-7): an entry the profile doesn't have, for this resume alone. With
+   * `write`, what was typed is its notes, and the AI writes its text from those alone.
+   */
+  const addEntry = async (section: string, entry: NewEntry, write: boolean) => {
+    setSavingDetails(true);
+    const result = await addResumeEntry({ id: application.id, section, ...entry });
+    setSavingDetails(false);
+    if (!result.ok) return void toast(result.error);
+    setDetailsOf(null);
+    reveal(result.data.unitId);
+    addedToast(result.data.inline ? null : result.data.unitId);
+    if (write) void regenerate(DocumentKind.RESUME, { id: result.data.unitId, label: result.data.label, text: entry.text });
+  };
+  const addOwnSection = async (section: { title: string; format: CustomSectionFormat; entry: NewEntry }) => {
+    setSavingDetails(true);
+    const result = await addResumeSection({ id: application.id, ...section });
+    setSavingDetails(false);
+    if (!result.ok) return void toast(result.error);
+    setDetailsOf(null);
+    reveal(result.data.unitId);
+    addedToast(result.data.unitId);
+  };
+  const addFromProfile = async (unitId: string) => {
+    setSavingDetails(true);
+    const result = await addEntryFromProfile({ id: application.id, unitId });
+    setSavingDetails(false);
+    if (!result.ok) return void toast(result.error);
+    setDetailsOf(null);
+    reveal(unitId);
+    toast("Added from your profile.");
+  };
+  /** The form for a new entry in a section, with the profile's entries the resume doesn't hold. */
+  const addEntryForm = (key: string, name: string, onCancel: () => void) => {
+    const kind = entryKindOf(key, profile.customSections);
+    if (!kind) return null;
+    // A section of the resume's own that's one part has no Details: it goes to the profile from here.
+    const ownInline = kind === "custom-inline" && ownParts.includes(partKey.section(key.slice(key.indexOf(":") + 1)));
+    return (
+      <AddEntryForm
+        sectionName={name}
+        kind={kind}
+        fromProfile={fromProfile.filter((part) => part.section === key)}
+        aiReady={aiReady}
+        saving={savingDetails}
+        onAdd={(entry, write) => void addEntry(key, entry, write)}
+        onAddFromProfile={(unitId) => void addFromProfile(unitId)}
+        onSectionToProfile={ownInline ? () => void addToProfile(`custom-inline:${key.slice(key.indexOf(":") + 1)}`) : undefined}
+        onCancel={onCancel}
+      />
+    );
+  };
+  /** Each section that takes entries, with "Add" at its heading (E36-7); the others as they are. */
+  const resumeSections: SectionRenderer = ({ key, children }) => {
+    if (!entryKindOf(key, profile.customSections)) return children;
+    const name = baseSections.find((section) => section.key === key)?.name ?? sectionName(key, profile.customSections);
+    const open = `add:${key}`;
+    return (
+      <SectionFrame name={name} {...detailsOpen(open)} editor={detailsOf === open && addEntryForm(key, name, () => setDetailsOf(null))}>
+        {children}
+      </SectionFrame>
+    );
+  };
+
+  /** The resume's header and a sidebar's Contact block, each with Edit (E36-5): one form for the name, the headline and the contact details. */
+  const resumeParts: PartRenderer = ({ id, className, children }) => (
+    <PartFrame
+      element={id === "header" ? "header" : "div"}
+      part={id}
+      label={id === "header" ? "Name and headline" : "Contact details"}
+      className={className}
+      {...detailsOpen(id)}
+      editor={detailsOf === id && <HeaderEditor value={headerOf(profile)} saving={savingDetails} onSave={saveHeader} onCancel={() => setDetailsOf(null)} />}
+    >
+      {children}
+    </PartFrame>
+  );
+
+  // The entries of each section, in the order the resume draws them (E36-6): who an entry can change places with.
+  // A letter's paragraphs change places among themselves too (E36-8).
+  const [movedUnits, showMoved] = useOptimistic<Unit[] | null>(null);
+  const [movedLetter, showMovedLetter] = useOptimistic<Unit[] | null>(null);
+  /** Which document a unit that can move is part of: a paragraph is the letter's, anything else the resume's. */
+  const documentOf = (unitId: string) => (isParagraph({ id: unitId }) ? DocumentKind.COVER_LETTER : DocumentKind.RESUME);
+  const inSectionOf = (unitId: string) => {
+    if (isParagraph({ id: unitId })) return isParagraph;
+    const section = sectionOfUnit(unitId, profile);
+    return (unit: { id: string }) => section !== null && sectionOfUnit(unit.id, profile) === section;
+  };
+  const [moveNews, setMoveNews] = useState("");
+  /** Moves an entry before another of its section, or to the section's end: shown at once, then saved. */
+  const moveEntry = (unitId: string, before: string | null) => {
+    const document = documentOf(unitId);
+    const units = document === DocumentKind.COVER_LETTER ? (movedLetter ?? letter?.units ?? []) : (movedUnits ?? resume?.units ?? []);
+    const next = unitMoved(units, unitId, before, inSectionOf(unitId));
+    if (!next) return;
+    const inSection = next.units.filter(inSectionOf(unitId));
+    setMoveNews(`“${units.find((unit) => unit.id === unitId)?.label ?? ""}” moved to position ${inSection.findIndex((unit) => unit.id === unitId) + 1} of ${inSection.length}.`);
+    startTransition(async () => {
+      (document === DocumentKind.COVER_LETTER ? showMovedLetter : showMoved)(next.units);
+      const result = await moveUnit({ id: application.id, document, unitId, before });
+      if (!result.ok) toast(result.error);
+    });
+  };
+  const entryDrag = useEntryDrag(moveEntry);
+  const sectionUnits = unitsBySection(movedUnits ?? resume?.units ?? [], (unitId) => sectionOfUnit(unitId, profile));
+  const paragraphIds = (movedLetter ?? letter?.units ?? []).filter(isParagraph).map((unit) => unit.id);
+  /** An entry's ↑ and ↓ and its drag handle, when its section has more than one entry; a paragraph's among the paragraphs. */
+  const entryMove = (unit: Unit) => {
+    const siblings = isParagraph(unit) ? paragraphIds : (sectionUnits.get(sectionOfUnit(unit.id, profile) ?? "") ?? []);
+    const at = siblings.indexOf(unit.id);
+    if (siblings.length < 2 || at < 0) return null;
+    return {
+      position: at,
+      up: at > 0 ? () => moveEntry(unit.id, siblings[at - 1]) : undefined,
+      down: at < siblings.length - 1 ? () => moveEntry(unit.id, siblings[at + 2] ?? null) : undefined,
+      onDragStart: entryDrag.start(unit.id, siblings),
+      dragging: entryDrag.dragging === unit.id,
+    };
+  };
+
+  /**
+   * "Add below" on the letter's greeting or a paragraph (E36-8): a new paragraph right after it,
+   * as typed, or written by the AI from the line that was typed.
+   */
+  const addParagraph = async (after: string, text: string, write: boolean) => {
+    setSavingDetails(true);
+    const result = await addLetterParagraph({ id: application.id, after, text });
+    setSavingDetails(false);
+    if (!result.ok) return void toast(result.error);
+    setDetailsOf(null);
+    added.current = result.data.unitId;
+    flashing.start([keyOf(DocumentKind.COVER_LETTER, result.data.unitId)]);
+    if (write) void regenerate(DocumentKind.COVER_LETTER, { id: result.data.unitId, label: result.data.label, text });
+  };
+  const paragraphBelow = (unit: Unit) => {
+    if (unit.id !== "greeting" && !isParagraph(unit)) return null;
+    const open = `below:${unit.id}`;
+    return {
+      label: "Add below",
+      ...detailsOpen(open),
+      editor: detailsOf === open && <ParagraphForm aiReady={aiReady} saving={savingDetails} onAdd={(text, write) => void addParagraph(unit.id, text, write)} onCancel={() => setDetailsOf(null)} />,
+    };
+  };
+
   /** The document's units, with texts being saved in place. */
   const shown = (kind: DocumentKind, units: Unit[]) =>
     units.map((unit) => {
@@ -967,6 +1197,45 @@ export function ApplicationView({
    * (E8-11); a part an older letter only shows is stored when it's first
    * edited or regenerated.
    */
+  /**
+   * A role's or project's skills for its Details form (E36-6): the ones its line shows on this
+   * resume first, in that order, then the rest. None when the resume has no such lines.
+   */
+  const entrySkillsOf = (unitId: string): EntrySkill[] | undefined => {
+    if (!(sectionsChoice.entrySkills ?? entrySkills)) return undefined;
+    const entry = [...profile.experience.map((role) => ({ unit: `experience:${role.id}`, skillIds: role.skillIds })), ...profile.projects.map((project) => ({ unit: `project:${project.id}`, skillIds: project.skillIds }))].find(({ unit }) => unit === unitId);
+    if (!entry) return undefined;
+    const shownIds = shownSkillIds(sectionsChoice, unitId, entry.skillIds);
+    return [...shownIds, ...entry.skillIds.filter((skill) => !shownIds.includes(skill))].flatMap((skill) => {
+      const name = profile.skills.find(({ id }) => id === skill)?.name;
+      return name ? [{ id: skill, name, shown: shownIds.includes(skill) }] : [];
+    });
+  };
+
+  /**
+   * An entry's details: its title line (E36-5) and the skills on its line (E36-6), from a button
+   * of their own in the unit's toolbar. Null for a unit that has neither, such as the summary.
+   */
+  const entryDetails = (unit: Unit) => {
+    const line = titleLineOf(profile, unit.id);
+    if (!line) return null;
+    return {
+      label: "Details",
+      ...detailsOpen(unit.id),
+      editor: detailsOf === unit.id && (
+        <TitleLineEditor
+          name={unit.label}
+          value={line}
+          skills={entrySkillsOf(unit.id)}
+          saving={savingDetails}
+          onSave={(next, skills) => saveEntryDetails(unit.id, next, skills)}
+          onCancel={() => setDetailsOf(null)}
+          onAddToProfile={ownParts.includes(partOfUnit(unit.id)) ? () => void addToProfile(unit.id) : undefined}
+        />
+      ),
+    };
+  };
+
   const unitsOf = (kind: DocumentKind, units: Unit[], stored: ReadonlySet<string> = new Set(units.map((unit) => unit.id))): UnitRenderer =>
     function renderEditableUnit({ id, className, head, children }) {
       const unit = units.find((entry) => entry.id === id);
@@ -1007,14 +1276,17 @@ export function ApplicationView({
           onRegenerate={written ? () => void regenerate(kind, unit, { stored: stored.has(id) }) : undefined}
           // The chat only edits parts the letter stores.
           onAskAi={written && stored.has(id) ? () => askAbout(kind, unit) : undefined}
-          onLeaveOut={kind === DocumentKind.RESUME ? () => leaveOut(unit) : undefined}
+          // Any part of a resume or a letter (E36-8); the email's parts are all needed.
+          onLeaveOut={kind === DocumentKind.RESUME ? () => leaveOut(unit) : kind === DocumentKind.COVER_LETTER ? () => leaveOut(unit, DocumentKind.COVER_LETTER, stored.has(id)) : undefined}
+          details={kind === DocumentKind.RESUME ? entryDetails(unit) : kind === DocumentKind.COVER_LETTER ? paragraphBelow(unit) : null}
+          move={kind === DocumentKind.RESUME || (kind === DocumentKind.COVER_LETTER && isParagraph(unit)) ? entryMove(unit) : null}
         >
           {children}
         </UnitFrame>
       );
     };
 
-  const resumeUnits = resume && shown(DocumentKind.RESUME, resume.units);
+  const resumeUnits = resume && shown(DocumentKind.RESUME, movedUnits ?? resume.units);
   // Every part of the letter, those it doesn't store yet as they've always been drawn (E8-11).
   const letterFrame = defaultFrame({
     basics: profile.basics,
@@ -1024,7 +1296,9 @@ export function ApplicationView({
     dateFormat,
     labels: documentLabels(application.language),
   });
-  const letterUnits = letter && withFrame(shown(DocumentKind.COVER_LETTER, letter.units), letterFrame);
+  // Without what was left out of it by hand (E36-8), which isn't drawn from the profile either.
+  const letterLeftOut = leftOutOf(letter?.trimmed);
+  const letterUnits = letter && withFrame(shown(DocumentKind.COVER_LETTER, movedLetter ?? letter.units), withoutLeftOut(letterFrame, letterLeftOut));
   const letterStored = new Set(letter?.units.map((unit) => unit.id));
   const emailUnits = email && shown(DocumentKind.EMAIL, email);
   const paragraphs = letterUnits?.filter(isParagraph).map((unit) => unit.text) ?? [];
@@ -1058,7 +1332,7 @@ export function ApplicationView({
   // The letter on screen as text, for a job site that wants it in a box (public issue 101).
   const copyLetter = async () => {
     const units = letterUnits ?? [];
-    const text = letterText(withFrame(units, letterFrame), TONES[application.tone].signOff);
+    const text = letterText(units, letterLeftOut.includes(SIGN_OFF_UNIT) ? "" : TONES[application.tone].signOff);
     toast((await copyText(text)) ? "Copied the letter, from the greeting to your name." : "That didn't copy. Select the text and copy it yourself.");
   };
   /** The document's PDF (E30-2), in its toolbar rather than the header. */
@@ -1086,7 +1360,9 @@ export function ApplicationView({
   const earlier = history.length - (shownChange || history.some((entry) => entry.id === shownReply?.id) ? 1 : 0);
   const waiting = gmail?.emails.filter((email) => email.direction === "INCOMING" && !email.handled).length ?? 0;
   // The one thing to do next, by status (E30-2), as cards and list rows say it.
-  const next = application.archived ? null : rowAction({ status: application.status, waiting, docs: { resume: resume !== null, letter: letter !== null }, flag }, "header");
+  const wanted = application.archived ? null : rowAction({ status: application.status, waiting, docs: { resume: resume !== null, letter: letter !== null }, flag, tracked: application.tracked }, "header");
+  // Prepare's checklist and a follow-up's draft are written by the AI: without a provider the header doesn't offer them (E40-3).
+  const next = wanted && !aiReady && (wanted.start === "prepare" || wanted.start === "follow-up") ? null : wanted;
   const NextIcon = next ? NEXT_ICONS[next.label] ?? FileText : FileText;
 
   return (
@@ -1094,6 +1370,11 @@ export function ApplicationView({
     // window: the document scrolls in its column and the panel keeps its input
     // in view. Narrower, the panel moves below and the page scrolls as usual.
     <div className="@container/page flex flex-1 flex-col">
+      {/* Where an entry being dragged would land (E36-6), and where one that was moved is now, for screen readers. */}
+      {entryDrag.line && <div aria-hidden className="pointer-events-none fixed z-40 h-[3px] -translate-y-px rounded-full bg-primary" style={entryDrag.line} />}
+      <span aria-live="polite" className="sr-only">
+        {moveNews}
+      </span>
     <Tabs value={tab} onValueChange={selectTab} className="flex flex-1 flex-col @min-[780px]/page:h-panel @min-[780px]/page:flex-none">
       {Object.entries(rewrites).map(([key, { jobId, revision }]) =>
         jobId ? (
@@ -1148,6 +1429,9 @@ export function ApplicationView({
               <Button variant="secondary" aria-disabled="true">
                 Writing…
               </Button>
+            ) : next?.start === "mark-sent" ? (
+              // Only tracked (E40-1): what's next is to send it, however it's sent.
+              <MarkAsSent id={application.id} variant="primary" />
             ) : next && (
               <Button
                 onClick={() =>
@@ -1207,7 +1491,8 @@ export function ApplicationView({
               applicationId={application.id}
               match={match}
               checking={checkingRequirements}
-              canCheck={posting.text.trim() !== "" && !writingApp}
+              // Checking the requirements is the AI's (E40-3): without a provider there's nothing to offer.
+              canCheck={aiReady && posting.text.trim() !== "" && !writingApp}
               note={writingApp && match && resumeMapped ? `${match.items.filter((item) => usedInResume.has(item.requirement)).length} of ${match.items.length} used in the resume so far` : undefined}
             />
           }
@@ -1256,9 +1541,19 @@ export function ApplicationView({
                     nameOf={(key) => baseSections.find((section) => section.key === key)?.name ?? sectionName(key, profile.customSections)}
                     isSidebar={(key) => inSidebar(key, profile.customSections)}
                     sidebar={followLayout && hasSidebar(resumeTheme.layout)}
+                    hasLinks={profile.basics.links.length > 0}
+                    newParts={[...ENTRY_SECTIONS.map((key) => ({ key, label: NEW_ENTRY_NAMES[key] })), { key: OWN_SECTION, label: "A section of its own" }]}
+                    renderNew={(key, close) =>
+                      key === OWN_SECTION ? <NewSectionForm saving={savingDetails} onAdd={(section) => void addOwnSection(section)} onCancel={close} /> : addEntryForm(key, sectionName(key, profile.customSections), close)
+                    }
+                    newOpen={detailsOf?.startsWith("new:") ? detailsOf.slice(4) : null}
+                    // Closing the menu closes its own form only: one opened from the page since then stays.
+                    onNewOpen={(key) => !savingDetails && setDetailsOf((now) => (key !== null ? `new:${key}` : now?.startsWith("new:") ? null : now))}
+                    entrySkills={entrySkills}
                     own={ownSections}
-                    sent={sent}
+                    ownCopy={ownCopy}
                     canUpdate={canUpdate}
+                    editedParts={editedParts}
                     onUpdate={updateProfile}
                     onChange={changeSections}
                     onAdd={addSection}
@@ -1276,8 +1571,11 @@ export function ApplicationView({
                 showPhoto={photoChoice}
                 language={application.language}
                 includeReferences={includeReferences}
+                entrySkills={entrySkills}
                 sections={sectionsChoice}
                 renderUnit={unitsOf(DocumentKind.RESUME, resumeUnits)}
+                renderPart={resumeParts}
+                renderSection={resumeSections}
               />
             </DocumentPreview>
           ) : writingApp && writingApp.write !== "letter" ? (
@@ -1314,6 +1612,8 @@ export function ApplicationView({
                   <p role="status" className="rounded-card bg-track px-4 py-2.5 text-meta text-muted">
                     Writing the letter again, in {language || "English"} and a {TONES[tone].label.toLowerCase()} tone…
                   </p>
+                ) : letter.trimmed?.length ? (
+                  <TrimmedNotice of="letter" items={letter.trimmed} onPutBack={(index) => putBack(index, DocumentKind.COVER_LETTER)} />
                 ) : undefined
               }
             >
@@ -1350,6 +1650,7 @@ export function ApplicationView({
             hint="Hover a part to edit or regenerate it"
             writing={emailJob !== null}
             onWrite={() => void writeEmail()}
+            aiReady={aiReady}
             attachments={attachments}
             gmail={gmail && { sender: gmail.sender, sentBefore: gmail.sentBefore }}
             markAsSent={application.status === "DRAFT" ? <MarkAsSent id={application.id} variant={email ? "secondary" : "primary"} /> : undefined}

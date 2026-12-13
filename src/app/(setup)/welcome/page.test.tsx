@@ -54,3 +54,13 @@ it("shows an enabled installed portal's name when setup is complete", async () =
   expect(screen.getByRole("heading", { name: "You're all set" })).toBeInTheDocument();
   expect(screen.getByText("FreeHire and Custom Jobs")).toBeInTheDocument();
 });
+
+it("says from the start, and on the AI step, that tracking works without an AI provider (E40-3)", async () => {
+  render(await WelcomePage({ searchParams: Promise.resolve({ step: "start" }) } as never));
+  expect(screen.getByText(/Only want to keep track of your applications\? Skip the AI/)).toBeInTheDocument();
+  render(await WelcomePage({ searchParams: Promise.resolve({ step: "ai" }) } as never));
+  expect(screen.getByText(/Only want to keep track of applications\? Skip this step: that works without one/)).toBeInTheDocument();
+  // And the step can be skipped.
+  expect(screen.getByRole("link", { name: /^Skip this step/ })).toBeInTheDocument();
+});
+

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { ArbeitsagenturNote } from "@/components/arbeitsagentur-note";
 import { KeyField } from "@/components/key-field";
@@ -15,12 +15,13 @@ import { Select } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Textarea } from "@/components/ui/textarea";
 import { Toggle } from "@/components/ui/toggle";
+import { EMPLOYERS_MOST } from "@/lib/job-search/employers";
 import type { JobSource, JSearchHost } from "@/lib/job-search/search";
 import { FREEHIRE_URL, JSEARCH_KEY_URLS, type JobSearchSettingsView, type PortalFieldView, type PortalView } from "@/lib/job-search/sources";
 import { cn } from "@/lib/cn";
 import { ARCHIVE_DAYS, DEFAULT_ARCHIVE_DAYS } from "@/lib/settings";
 
-import { keepWithdrawnPortal, removePortal, savePortalField, savePortalKey, setPortalOn, testPortal, updatePortal, updateSettings } from "./actions";
+import { keepWithdrawnPortal, removePortal, saveExcludedEmployers, savePortalField, savePortalKey, setPortalOn, testPortal, updatePortal, updateSettings } from "./actions";
 import { AddPortal } from "./add-portal";
 import { BrowsePortals } from "./browse-portals";
 import { SettingsSectionIntro } from "./settings-screen";
@@ -120,7 +121,16 @@ function InstalledActions({ portal, apply, track }: { portal: PortalView; apply:
   );
 }
 
-export function JobSearchSection({ initial, archiveDays = DEFAULT_ARCHIVE_DAYS }: { initial: JobSearchSettingsView; archiveDays?: number }) {
+export function JobSearchSection({
+  initial,
+  archiveDays = DEFAULT_ARCHIVE_DAYS,
+  excludedEmployers = [],
+}: {
+  initial: JobSearchSettingsView;
+  archiveDays?: number;
+  /** "Leave out these employers" (#236), as saved. */
+  excludedEmployers?: readonly string[];
+}) {
   const track = useTrackSave();
   const [view, setView] = useState(initial);
   const [days, setDays] = useState(archiveDays);
@@ -168,6 +178,7 @@ export function JobSearchSection({ initial, archiveDays = DEFAULT_ARCHIVE_DAYS }
             ))}
           </Select>
         </Card>
+        <ExcludedEmployers initial={excludedEmployers} track={track} />
       </div>
     </>
   );
@@ -371,3 +382,33 @@ function ConnectionStatus({ connection, portal }: { connection: Connection; port
     </p>
   );
 }
+
+/**
+ * "Leave out these employers" (#236): names, one a line, whose postings no search brings, the job agent never scores
+ * and Positions hides. Saved when the field is left; what comes back is the list as kept, each name once.
+ */
+function ExcludedEmployers({ initial, track }: { initial: readonly string[]; track: ReturnType<typeof useTrackSave> }) {
+  const [text, setText] = useState(initial.join("\n"));
+  const saved = useRef(initial.join("\n"));
+  const save = async () => {
+    if (text.trim() === saved.current.trim()) return;
+    const result = toastResult(await track(saveExcludedEmployers({ text })));
+    if (!result.ok) return;
+    saved.current = result.data.employers.join("\n");
+    setText(saved.current);
+  };
+  return (
+    <Card className="flex flex-col gap-3">
+      <Textarea
+        label="Leave out these employers"
+        hint={`One name a line, up to ${EMPLOYERS_MOST}. Their postings are left out of every search, so the job agent never scores them, and hidden in Positions; what you saved or applied for stays. A name matches whole words: “Deloitte” also leaves out “Deloitte Consulting GmbH”. Add each name an employer goes by, such as PwC and PricewaterhouseCoopers.`}
+        placeholder={"Deloitte\nKPMG"}
+        textareaClassName="min-h-28"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => void save()}
+      />
+    </Card>
+  );
+}
+

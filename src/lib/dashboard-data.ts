@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isOnlyTracked } from "@/lib/applications-data";
 import { dashboardFigures, type DashboardApplication, type DashboardFigures, type DashboardOptions } from "@/lib/dashboard";
 import { latestContact } from "@/lib/application-flag";
 import { prisma } from "@/lib/prisma";
@@ -35,6 +36,10 @@ export async function loadDashboardApplications(): Promise<DashboardApplication[
       events: { select: { at: true }, orderBy: { at: "desc" }, take: 1 },
       // A reply in or a follow-up out restarts "Quiet for" (E29-7).
       emails: { where: { dismissedAt: null }, select: { sentAt: true }, orderBy: { sentAt: "desc" }, take: 1 },
+      // Whether it's only tracked (E40-1).
+      documents: { select: { id: true }, take: 1 },
+      extractedWith: true,
+      match: true,
     },
   });
   return applications.map((application) => ({
@@ -52,5 +57,6 @@ export async function loadDashboardApplications(): Promise<DashboardApplication[
       decideBy: application.offer?.decideBy ?? null,
       createdAt: application.createdAt,
       updatedAt: application.updatedAt,
+      tracked: isOnlyTracked(application),
     }));
 }

@@ -10,8 +10,10 @@ import { lockAgentSearches } from "@/lib/agent/searches";
 import { AiError, createProvider } from "@/lib/ai";
 import { applyApiKeyChange } from "@/lib/ai/api-key";
 import { keyEnding, keyStateOf, loadAiConfig, loadAiSettingsView, resolveAiConfig, sameServer } from "@/lib/ai/config";
+import { listModelsFor, saveKeyFor, saveProviderFor, testConnectionFor } from "@/lib/ai/purpose-settings";
 import { AI_TIMEOUT_LIMITS, type KeyState } from "@/lib/ai/provider-options";
 import { DOCUMENT_LANGUAGES } from "@/lib/document-language";
+import { employersFromText } from "@/lib/job-search/employers";
 import { deleteAllBackups } from "@/lib/backups";
 import { env } from "@/lib/env";
 import { JobSearchError, testSource } from "@/lib/job-search";
@@ -26,6 +28,7 @@ import { listEntries } from "@/lib/portals/list-field";
 import { cancelJob, startJob } from "@/lib/jobs/runner";
 import { checkForUpdate } from "@/lib/update-check";
 import { redirectProblem } from "@/lib/connector/oauth";
+import { createPersonalToken, listPersonalTokens, revokeAllPersonalTokens, revokePersonalToken } from "@/lib/connector/personal-tokens";
 import { countTailoredDocuments, deleteAllDownloads, zipPdfsJob } from "@/lib/jobs/zip-pdfs";
 import { disconnectGoogle } from "@/lib/google/account";
 import { prisma } from "@/lib/prisma";
@@ -37,6 +40,8 @@ import { applySecretChange, JOB_SOURCE_KEY } from "@/lib/secrets";
 import { seedBuiltIns } from "../../../../prisma/seed/built-ins";
 import { DOCUMENTS_TO_WRITE, isArchiveDays, isJobRetention } from "@/lib/settings";
 import { firstProfileId } from "@/lib/profiles";
+import { isGuidanceKey, type GuidanceKey } from "@/lib/ai/guidance";
+import { GuidanceTooLong, restoreGuidance, saveGuidance } from "@/lib/guidance-settings";
 import { loadSettings, saveSettings } from "@/lib/settings-data";
 
 // Settings → AI provider (E6-3). Every field saves on its own, so a test
@@ -75,6 +80,8 @@ export const saveAiProvider = action(
       baseUrl: baseUrl || null,
       model: model || null,
       ...(keepsKey ? {} : { apiKeyEnc: null }),
+      // Another provider, address or model: what the last score couldn't reach is no longer what's asked (E37-2).
+      scoringUnreachable: null,
     });
     const keyRemoved = current.provider === provider && !keepsKey && current.apiKeyEnc !== null;
     return { keyState: await currentKeyState(), keyEnding: await currentKeyEnding(), ...(keyRemoved ? { keyRemoved } : {}) };
@@ -114,6 +121,15 @@ export const saveAiTimeout = action(
   },
 );
 
+/**
+ * "Thinking" in Settings → AI provider (E37-7, public issue 181): Automatic, or Off. The last connection test was
+ * of the other way of asking, so it no longer counts.
+ */
+export const saveAiThinking = action(z.object({ thinking: z.enum(["auto", "off"]) }), async ({ thinking }) => {
+  await saveSettings({ aiThinking: thinking, aiTest: null });
+  return { thinking };
+});
+
 /** The models the saved server offers, for the model select. */
 export const listAiModels = action(z.object({}), async () => {
   try {
@@ -150,6 +166,45 @@ export const testAiConnection = action(z.object({}), async () => {
     return { connected: false as const, message: error.message, at: tested.at };
   }
 });
+
+/**
+ * "Leave out these employers" in Settings → Job search (#236): the names as typed, one a line. Returns the list as
+ * kept: each name once, at most a hundred. It counts from the next search on, and for what Positions shows at once.
+ */
+export const saveExcludedEmployers = action(z.object({ text: z.string().max(20_000) }), async ({ text }) => {
+  const employers = employersFromText(text);
+  await saveSettings({ excludedEmployers: employers });
+  revalidatePath("/jobs");
+  return { employers };
+});
+
+// The model scoring can have for itself (E37-6; public issue 170, from
+// AbineshDev01's pull request 171), in Settings → AI provider. It's one
+// purpose of the AI configuration (src/lib/ai/purpose-settings.ts): another
+// purpose gets the same four actions, each a line.
+
+const purposeProvider = z.object({ provider: z.enum(AiProvider).nullable(), baseUrl: z.string().trim().max(500), model: z.string().trim().max(200) });
+const purposeKey = z.object({
+  provider: z.enum(AiProvider),
+  change: z.discriminatedUnion("action", [z.object({ action: z.literal("set"), value: z.string().trim().min(1).max(1000) }), z.object({ action: z.literal("clear") })]),
+});
+
+/** Saves the scoring provider, or turns it off with null (which forgets its address, model and key). */
+export const saveScoringAiProvider = action(purposeProvider, async (input) => {
+  const saved = await saveProviderFor("scoring", input);
+  // Another provider, address or model for scoring: what the last score couldn't reach is no longer what's asked (E37-2).
+  await saveSettings({ scoringUnreachable: null });
+  return saved;
+});
+
+/** Saves the scoring provider's API key, encrypted for it only, or removes it. */
+export const saveScoringApiKey = action(purposeKey, (input) => saveKeyFor("scoring", input));
+
+/** The models the scoring provider's server offers. */
+export const listScoringAiModels = action(z.object({}), () => listModelsFor("scoring"));
+
+/** "Test connection" for the scoring provider; unlike the main one's, nothing is kept. */
+export const testScoringAiConnection = action(z.object({}), () => testConnectionFor("scoring", TEST_TIMEOUT_MS));
 
 // Settings → Job search (E14-4, E22-3). Every field saves on its own; each
 // returns what the section shows, never a key.
@@ -351,7 +406,8 @@ const loadScoringView = async () => scoringView(await loadScoringConfig());
 
 /** Which scoring model scores postings (E25-2). */
 export const saveScorer = action(z.object({ scorer: z.enum(SCORERS) }), async ({ scorer }) => {
-  await saveSettings({ scorer });
+  // Another scoring model: what the last one couldn't reach is no longer what's asked (E37-2).
+  await saveSettings({ scorer, scoringUnreachable: null });
   return loadScoringView();
 });
 
@@ -401,6 +457,7 @@ export const updateSettings = action(
     docLanguage: z.string().trim().min(1).max(60).nullable().optional(),
     fileNamePattern: z.string().max(200).optional(),
     includeRefs: z.boolean().optional(),
+    entrySkills: z.boolean().optional(),
     documentsToWrite: z.enum(DOCUMENTS_TO_WRITE).optional(),
     nightlyBackup: z.boolean().optional(),
     jobRetentionHours: z.number().refine(isJobRetention).optional(),
@@ -412,6 +469,30 @@ export const updateSettings = action(
     return null;
   },
 );
+
+/** The prompts whose guidance can be changed, and the shared pieces (E39). */
+const guidanceKey = z.string().refine(isGuidanceKey, "That prompt isn't one Dossier has.");
+
+/**
+ * Settings → Prompts (E39-2): keeps the user's guidance for a prompt, or a
+ * shared piece of it, in place of Dossier's own. A text over the limit is
+ * refused, with why. Saving Dossier's own text, or none, goes back to it.
+ * Answers whether the prompt is changed now.
+ */
+export const saveGuidanceText = action(z.object({ key: guidanceKey, text: z.string().max(100_000) }), async ({ key, text }) => {
+  try {
+    return { changed: await saveGuidance(key as GuidanceKey, text) };
+  } catch (error) {
+    if (error instanceof GuidanceTooLong) throw new ActionError(error.message);
+    throw error;
+  }
+});
+
+/** "Restore default" on a prompt (E39-2): Dossier's own guidance again, as this version has it. */
+export const restoreGuidanceText = action(z.object({ key: guidanceKey }), async ({ key }) => {
+  await restoreGuidance(key as GuidanceKey);
+  return null;
+});
 
 /**
  * "Other language…" (SET-7): adds a language to the list and writes
@@ -455,8 +536,9 @@ export const deleteEverything = action(z.object({ confirm: z.literal("DELETE") }
     // Find jobs' postings and past searches (E14-9, E14-10).
     await tx.posting.deleteMany();
     await tx.postingSearch.deleteMany();
-    // Postings pasted for Claude chat (#221); the connector goes off with the settings.
+    // Postings pasted for Claude chat (#221); the connector goes off with the settings, and its personal tokens go (E38-5).
     await tx.claudePaste.deleteMany();
+    await tx.personalToken.deleteMany();
     // The portals the user added (E23-3).
     await tx.installedPortal.deleteMany();
     // Notification channels, their secrets and their delivery log (E26).
@@ -514,12 +596,30 @@ export const setConnector = action(z.object({ on: z.boolean() }), async ({ on })
   return { on };
 });
 
-/** "Disconnect all apps": the connector stays on, but Claude and every other app have to connect again. */
+/** "Disconnect all apps": the connector stays on, but Claude and every other app have to connect again, and every personal token is revoked (E38-5). */
 export const disconnectApps = action(z.object({}), async (_input, { toast }) => {
   if (!(await loadSettings()).connectorEnabledAt) throw new ActionError("The MCP connector is off already.");
   await saveSettings({ connectorEnabledAt: new Date().toISOString() });
-  toast("Every app is disconnected. Connect again from an app to use Dossier there.");
+  await revokeAllPersonalTokens();
+  toast("Every app is disconnected, and every personal token revoked. Connect again from an app to use Dossier there.");
   return null;
+});
+
+/** A personal token for a script or another app (E38-6): shown once, in what this returns, and kept as a hash. */
+export const makePersonalToken = action(
+  z.object({ name: z.string().max(500), readOnly: z.boolean(), expiry: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]) }),
+  async (input) => {
+    if (!(await loadSettings()).connectorEnabledAt) throw new ActionError("Turn the MCP connector on first.");
+    const { token, view } = await createPersonalToken(input);
+    return { token, view, tokens: await listPersonalTokens() };
+  },
+);
+
+/** Revokes a personal token: whatever used it can't connect any more. */
+export const revokeToken = action(z.object({ id: z.string().max(100) }), async ({ id }, { toast }) => {
+  await revokePersonalToken(id);
+  toast("Token revoked. Whatever used it can't connect with it any more.");
+  return { tokens: await listPersonalTokens() };
 });
 
 const MAX_REDIRECTS = 10;

@@ -13,7 +13,8 @@ import { updateDocuments } from "@/lib/document-units";
 import { saveVersion } from "@/lib/document-versions";
 import { isParagraph } from "@/lib/letter-frame";
 import { prisma } from "@/lib/prisma";
-import { loadFactTexts, loadProfile } from "@/lib/profile-data";
+import { profileOfApplication } from "@/lib/frozen-copy";
+import { loadFactTexts } from "@/lib/profile-data";
 import { startupAddress } from "@/lib/startups/types";
 
 import { defineJob } from "./runner";
@@ -47,7 +48,7 @@ export const writeEmailJob = defineJob({
     };
     const match = matchSchema.safeParse(application.match);
 
-    const [provider, options, profile, facts] = await Promise.all([getAiProvider(), loadTaskOptions(), loadProfile(application.profileId), loadFactTexts(applicationId)]);
+    const [provider, options, profile, facts] = await Promise.all([getAiProvider(), loadTaskOptions(), profileOfApplication(application.frozen, application.profileId), loadFactTexts(applicationId)]);
     const { data, promptVersion } = await writeEmail(
       provider,
       {
@@ -72,7 +73,7 @@ export const writeEmailJob = defineJob({
       try {
         await prisma.$transaction(async (tx) => {
           const document = await tx.document.create({ data: { applicationId, kind: DocumentKind.EMAIL, units: withTo(data), writtenWith: promptVersion } });
-          await saveVersion(tx, document.id, withTo(data), { cause: VersionCause.WRITTEN });
+          await saveVersion(tx, document.id, withTo(data), { cause: VersionCause.WRITTEN, writtenWith: promptVersion });
         });
         return { units: withTo(data), previous: null };
       } catch (error) {
@@ -89,7 +90,7 @@ export const writeEmailJob = defineJob({
         documents[DocumentKind.EMAIL] = units;
         return { units, previous };
       },
-      { version: { cause: VersionCause.WRITTEN } },
+      { version: { cause: VersionCause.WRITTEN, writtenWith: promptVersion } },
     );
     await prisma.document.updateMany({ where: { applicationId, kind: DocumentKind.EMAIL }, data: { writtenWith: promptVersion } });
     return written;

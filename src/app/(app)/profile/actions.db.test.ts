@@ -28,8 +28,8 @@ const storedProfileSetting = async (key: string) =>
   ((await prisma().profile.findUniqueOrThrow({ where: { id: TEST_PROFILE_ID } })).settings as Record<string, string>)[key];
 
 const basics = {
-  name: "Jane Doe", headline: "", email: "", phone: "", dob: "1992-04-18", website: "",
-  address: "", city: "", country: "", linkedin: "", summary: "", showAge: true,
+  name: "Jane Doe", headline: "", email: "", phone: "", dob: "1992-04-18",
+  address: "", city: "", country: "", summary: "", showAge: true, links: [],
 };
 
 describe("profile actions", () => {
@@ -45,6 +45,51 @@ describe("profile actions", () => {
 
     await saveBasics({ profileId: TEST_PROFILE_ID, ...basics, dob: "", showAge: false });
     expect(await fields()).toEqual([{ key: "name", value: "Jane Doe" }]);
+  });
+
+  it("keeps the links as one row, in order, and names a link that has no label after its site (E36-1)", async () => {
+    const fields = () => prisma().profileField.findMany({ select: { key: true, value: true }, orderBy: { key: "asc" } });
+    const links = [
+      { label: "Code", url: "github.com/janedoe-example" },
+      { label: "", url: "https://www.linkedin.com/in/janedoe-example" },
+      // No address, so it isn't kept.
+      { label: "Portfolio", url: " " },
+    ];
+    await saveBasics({ ...basics, dob: "", showAge: false, links, profileId: TEST_PROFILE_ID });
+    const kept = [
+      { label: "Code", url: "github.com/janedoe-example" },
+      { label: "LinkedIn", url: "https://www.linkedin.com/in/janedoe-example" },
+    ];
+    expect(await fields()).toEqual([
+      { key: "links", value: JSON.stringify(kept) },
+      { key: "name", value: "Jane Doe" },
+    ]);
+    expect((await loadProfile()).basics.links).toEqual(kept);
+
+    await saveBasics({ ...basics, dob: "", showAge: false, links: [], profileId: TEST_PROFILE_ID });
+    expect(await fields()).toEqual([{ key: "name", value: "Jane Doe" }]);
+  });
+
+  it("reads Website and LinkedIn from before 1.16 as the first two links, and stores them as links on the next save (E36-1)", async () => {
+    await prisma().profileField.createMany({
+      data: [
+        { key: "name", value: "Jane Doe" },
+        { key: "website", value: "example.com" },
+        { key: "linkedin", value: "linkedin.com/in/janedoe-example" },
+      ],
+    });
+    const before = [
+      { label: "Website", url: "example.com" },
+      { label: "LinkedIn", url: "linkedin.com/in/janedoe-example" },
+    ];
+    const loaded = (await loadProfile()).basics;
+    expect(loaded.links).toEqual(before);
+
+    await saveBasics({ ...loaded, profileId: TEST_PROFILE_ID });
+    expect(await prisma().profileField.findMany({ select: { key: true, value: true }, orderBy: { key: "asc" } })).toEqual([
+      { key: "links", value: JSON.stringify(before) },
+      { key: "name", value: "Jane Doe" },
+    ]);
   });
 
   it("adds skills in order and ignores duplicates in any case", async () => {

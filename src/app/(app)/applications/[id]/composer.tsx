@@ -162,7 +162,7 @@ export function Composer({
                 "max-h-40 min-h-9 w-full flex-1 resize-none bg-transparent py-2 text-[14.5px] leading-normal text-ink outline-none [field-sizing:content] placeholder:text-muted",
               )}
             />
-            <Button size="sm" className="flex-none px-3.5 py-[7px]" aria-disabled={thinking || !draft.trim() || undefined} onClick={() => void send(draft)}>
+            <Button size="sm" className="flex-none px-3.5 py-[7px]" aria-disabled={thinking || !draft.trim() || !aiReady || undefined} onClick={() => void send(draft)}>
               Send
             </Button>
           </div>

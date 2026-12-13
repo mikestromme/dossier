@@ -82,6 +82,7 @@ describe("a JSON portal", () => {
         place: "Hamburg, HH",
         remote: true,
         salary: "EUR 60,000–75,000 a year",
+        pay: { min: 60000, max: 75000, currency: "EUR", period: "year" },
         postedAt: "2026-11-10T08:00:00.000Z",
         url: "https://sample.example/jobs/17",
         via: "",
@@ -207,6 +208,32 @@ describe("a page with JobPosting data", () => {
       expect.objectContaining({ source: "SAMPLE_CAREERS", externalId: "eng-1", company: "Acme", place: "Berlin", salary: "EUR 70,000–90,000 a year", description: "Build it.", complete: true }),
       expect.objectContaining({ externalId: "https://careers.sample.example/eng-2", remote: true }),
     ]);
+  });
+});
+
+describe("a salary as numbers, next to its text (E37-3)", () => {
+  const paid = (pay: unknown, extra: object = {}) => ({ meta: { count: 1 }, results: [{ id: 1, title: "UX Designer", pay, ...extra }] });
+  const found = async (pay: unknown, extra: object = {}) => {
+    stubFetch(() => json(paid(pay, extra)));
+    const [posting] = (await board.search(query, fields, null)).postings;
+    return { salary: posting.salary, pay: posting.pay };
+  };
+
+  it("passes on the amounts a portal gives, brought to a year by the period it names", async () => {
+    expect(await found({ from: 60000, to: 75000.4, per: "YEAR" })).toEqual({ salary: "EUR 60,000–75,000 a year", pay: { min: 60000, max: 75000, currency: "EUR", period: "year" } });
+    expect(await found({ from: 4000, to: 5500, per: "MONTH" })).toMatchObject({ pay: { min: 48000, max: 66000, currency: "EUR", period: "month" } });
+    expect(await found({ from: 45, per: "HOUR" })).toMatchObject({ pay: { min: 93600, max: null, period: "hour" } });
+    // One end only.
+    expect(await found({ to: 80000, per: "YEAR" })).toMatchObject({ pay: { min: null, max: 80000 } });
+  });
+
+  it("keeps the text only when the portal doesn't say what the amounts are for, or gives none", async () => {
+    // A period this portal's table doesn't know: the text has the amounts, the numbers aren't guessed.
+    const unknown = await found({ from: 60000, to: 75000, per: "SOMETIMES" });
+    expect(unknown.salary).toBe("EUR 60,000–75,000");
+    expect(unknown.pay).toBeUndefined();
+    expect(await found(undefined)).toEqual({ salary: "", pay: undefined });
+    expect(await found({ from: 0, to: 0, per: "YEAR" })).toEqual({ salary: "", pay: undefined });
   });
 });
 

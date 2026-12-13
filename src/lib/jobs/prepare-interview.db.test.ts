@@ -41,7 +41,7 @@ describe("prepareInterviewJob (E30-6)", () => {
       { text: "Reread the posting", why: "From the posting", done: false },
       { text: "Questions for Lotte", why: "For the people you'll meet", done: false },
     ]);
-    expect(await prisma().interview.findUniqueOrThrow({ where: { id: "i1" } })).toMatchObject({ prep, prepWrittenWith: "prepare-interview@1" });
+    expect(await prisma().interview.findUniqueOrThrow({ where: { id: "i1" } })).toMatchObject({ prep, prepWrittenWith: "prepare-interview@2" });
     expect(JSON.stringify(mock.calls[0])).toContain("round 2, 45 minutes, with Lotte de Vries");
   });
 

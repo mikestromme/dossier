@@ -75,6 +75,32 @@ test("searches, keeps postings, and starts an application from one", async ({ pa
   await expect(page.getByRole("link", { name: "Open the application" })).toHaveAttribute("href", `/applications/${applicationId}`);
 });
 
+test("keeps a reason with a dismissal, shows it on the Dismissed tab, and clears it on Bring back (E38-4)", async ({ page }) => {
+  await page.goto("/jobs");
+  const list = page.getByRole("list", { name: "Postings" });
+  await list.getByRole("button", { name: /^Product Designer, Logistics/ }).click();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(list.getByRole("button", { name: /^Product Designer, Logistics/ })).toHaveCount(0);
+
+  await page.getByRole("link", { name: /^Dismissed/ }).click();
+  await expect(page).toHaveURL(/show=dismissed/);
+  const row = list.getByRole("button", { name: /^Product Designer, Logistics/ });
+  await row.click();
+  await expect(page.getByText("No reason given.")).toBeVisible();
+  await page.getByRole("button", { name: "Add a reason" }).click();
+  await page.getByRole("textbox", { name: "Why you dismissed it" }).fill("Agency role");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(row).toContainText("Reason: Agency role");
+  expect(await sql<{ dismissReason: string }>(`SELECT "dismissReason" FROM "Posting" WHERE "title" = 'Product Designer, Logistics'`)).toEqual([{ dismissReason: "Agency role" }]);
+
+  // Still there after a reload, and gone once it's brought back.
+  await page.reload();
+  await expect(list.getByRole("button", { name: /^Product Designer, Logistics/ })).toContainText("Reason: Agency role");
+  await page.getByRole("button", { name: "Bring back" }).click();
+  await expect(list.getByRole("button", { name: /^Product Designer, Logistics/ })).toHaveCount(0);
+  await expect.poll(async () => sql<{ dismissReason: string; dismissedAt: Date | null }>(`SELECT "dismissReason", "dismissedAt" FROM "Posting" WHERE "title" = 'Product Designer, Logistics'`)).toEqual([{ dismissReason: "", dismissedAt: null }]);
+});
+
 test("says when nothing was found", async ({ page }) => {
   // A search written in the URL only fills in the form.
   await page.goto("/jobs?q=nothing&where=Rotterdam&country=nl");
@@ -97,13 +123,16 @@ test("scores a posting against the profile, and keeps the score (#208)", async (
   await page.getByRole("search", { name: "Search postings" }).getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Senior Product Designer, Payments" })).toBeVisible();
   await page.getByRole("button", { name: "Score", exact: true }).click();
-  // Coverage, never a number out of 100 (E32-2), then each part of the fit as a reason (E25-6).
+  // Coverage first (E32-2), the fit estimate out of 100 with its parts (#530), then each part of the fit as a reason (E25-6).
   const detail = page.getByRole("region", { name: "Senior Product Designer, Payments" });
   await expect(detail.getByRole("img", { name: /^\d+ of \d+ requirements covered$/ })).toBeVisible({ timeout: 30_000 });
-  await expect(detail.getByRole("listitem").first()).toHaveText(/^✓In favour: Requirements: You show 2 of 2 must-haves\.$/);
+  const estimate = detail.getByRole("region", { name: "Fit estimate" });
+  await expect(estimate).toContainText("100 out of 100");
+  await expect(estimate.getByRole("listitem").first()).toHaveText("Requirements 35/35");
+  await expect(detail.getByText(/^Requirements: You show 2 of 2 must-haves\.$/)).toBeVisible();
   await expect(detail.getByText(/Your product design roles match/)).toBeVisible();
-  await expect(page.locator("body")).not.toContainText("of 100");
   await expect(page.getByRole("list", { name: "Postings" }).getByRole("img", { name: /^\d+ of \d+ requirements covered$/ })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Postings" }).getByRole("button", { name: /^Senior Product Designer, Payments/ })).toHaveAccessibleName(/Fit estimate: 100 out of 100$/);
 
   // Another scores from its preview, and its ring shows in the list too (E32-3).
   await page.getByRole("list", { name: "Postings" }).getByRole("button", { name: /^Product Designer, Logistics/ }).click();
@@ -137,8 +166,10 @@ test("scores with Jev once it's chosen in Settings → Scoring (#274)", async ({
   // Jev answers the same questions (E25): every factor at the top but the past work, a level below.
   const scored = page.getByRole("region", { name: "Senior Product Designer, Payments" });
   await expect(scored.getByRole("img", { name: /^\d+ of \d+ requirements covered$/ })).toBeVisible({ timeout: 30_000 });
-  await expect(scored.getByRole("listitem").first()).toHaveText(/^✓In favour: Requirements: You show 2 of 2 must-haves\.$/);
-  await expect(scored.getByRole("listitem").nth(1)).toHaveText(/^✓In favour: Work experience: You've done similar work, in another setting or with other tools\.$/);
+  // Its estimate adds the same answers up (#530); the reasons are the words for the levels Jev picked.
+  await expect(scored.getByRole("region", { name: "Fit estimate" }).getByRole("listitem").nth(1)).toHaveText(/^Work experience \d+\/25$/);
+  await expect(scored.getByText(/^Requirements: You show 2 of 2 must-haves\.$/)).toBeVisible();
+  await expect(scored.getByText(/^Work experience: You've done similar work, in another setting or with other tools\.$/)).toBeVisible();
   expect((await sql<{ scoredWith: string }>(`SELECT "scoredWith" FROM "PostingScore"`))[0]?.scoredWith).toBe("score-posting-jev@2 (jev-1.14.0)");
 
   await sql(`DELETE FROM "PostingScore"`);
@@ -176,4 +207,145 @@ test("searches FreeHire, which needs no key and has no radius", async ({ page })
   await on("JSEARCH", true);
   await page.getByRole("switch", { name: /^FreeHire/ }).click();
   await on("FREEHIRE", false);
+});
+
+test("leaves out what pays under a search's minimum, and keeps or leaves out the rest as it says (E37-4, public issue 113)", async ({ page }) => {
+  const form = page.getByRole("search", { name: "Search postings" });
+  const list = page.getByRole("list", { name: "Postings" });
+
+  // A search written in the URL fills in the form: a minimum over the lower end of Ledgerly's EUR 75,000–90,000.
+  await page.goto("/jobs?q=designer%20pay&where=Rotterdam&country=nl&pay=80000");
+  await expect(form.getByLabel("Pays at least")).toHaveValue("80,000");
+  await expect(form.getByLabel("Pays at least")).toHaveAccessibleDescription("A year, in EUR: the currency of the country you search in. Nothing is converted.");
+  await expect(form.getByLabel("says no salary, keep it")).toBeChecked();
+  await form.getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/\/jobs\?found=c/);
+  // Ledgerly's range starts under it, so this search didn't bring it; the two that say no salary are kept.
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list).not.toContainText("Ledgerly");
+  await expect(page.getByText("From EUR 80,000 a year").first()).toBeVisible();
+
+  // Taking the top of a range, and only postings that say a salary: Ledgerly alone.
+  await page.goto("/jobs?q=designer%20top&where=Rotterdam&country=nl&pay=80000&payTop=1&paySalary=1");
+  await expect(form.getByLabel("only reaches it at the top of its range, keep it")).toBeChecked();
+  await expect(form.getByLabel("says no salary, keep it")).not.toBeChecked();
+  await form.getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/\/jobs\?found=c/);
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(list).toContainText("Ledgerly");
+});
+
+test("hides what pays under the Salary filter in Positions, and removes nothing (E37-5)", async ({ page }) => {
+  // A search of its own, so there's something to filter whichever tests ran before.
+  await page.goto("/jobs?q=designer%20salary&where=Rotterdam&country=nl");
+  await page.getByRole("search", { name: "Search postings" }).getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/\/jobs\?found=c/);
+  await page.goto("/jobs");
+  const list = page.getByRole("list", { name: "Postings" });
+  await expect(list).toContainText("Ledgerly");
+  const all = await list.getByRole("listitem").count();
+  expect(all).toBeGreaterThan(1);
+  const kept = async () => Number((await sql<{ count: string }>(`SELECT count(*) FROM "Posting"`))[0].count);
+  const before = await kept();
+
+  // Ledgerly pays EUR 75,000–90,000 a year: under 80,000 at its lower end.
+  await page.getByRole("button", { name: "Salary: any" }).click();
+  await page.getByRole("menuitemradio", { name: "at least EUR 80,000" }).click();
+  await expect(page).toHaveURL(/salary=80000&salaryIn=EUR/);
+  await expect(list.getByRole("listitem")).toHaveCount(all - 1);
+  await expect(list).not.toContainText("Ledgerly");
+  // The ones that say no salary stay, and say so.
+  await expect(list.getByRole("listitem").first()).toContainText("no salary given");
+
+  // At least 70,000: it's back. And with any, so is everything; nothing was removed.
+  await page.getByRole("button", { name: "Salary: at least EUR 80,000" }).click();
+  await page.getByRole("menuitemradio", { name: "at least EUR 70,000" }).click();
+  await expect(list).toContainText("Ledgerly");
+  await page.getByRole("button", { name: "Salary: at least EUR 70,000" }).click();
+  await page.getByRole("menuitemradio", { name: "any" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(all);
+  expect(await kept()).toBe(before);
+});
+
+test("leaves out an employer on the list in Settings: hidden in Positions, and no search brings it (#236)", async ({ page }) => {
+  // A search of its own first, so Ledgerly is in Positions whichever tests ran before.
+  await page.goto("/jobs?q=designer%20employers&where=Rotterdam&country=nl");
+  await page.getByRole("search", { name: "Search postings" }).getByRole("button", { name: "Search" }).click();
+  await expect(page).toHaveURL(/\/jobs\?found=c/);
+  const list = page.getByRole("list", { name: "Postings" });
+  await expect(list).toContainText("Ledgerly");
+
+  await page.goto("/settings?section=jobs");
+  const employers = page.getByRole("textbox", { name: "Leave out these employers" });
+  await expect(employers).toHaveValue("");
+  await employers.fill("Ledgerly\nledgerly");
+  await employers.blur();
+  // Each name once, as it's kept.
+  await expect(employers).toHaveValue("Ledgerly");
+  try {
+    // What's already in Positions is hidden, and the line says so.
+    await page.goto("/jobs");
+    await expect(list.getByRole("listitem").first()).toBeVisible();
+    await expect(list).not.toContainText("Ledgerly");
+    await expect(page.getByText(/^\d+ left out by your employer list/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Change the list" })).toHaveAttribute("href", "/settings?section=jobs");
+
+    // A new search doesn't bring it, and says how many it left out.
+    await page.goto("/jobs?q=designer%20again&where=Rotterdam&country=nl");
+    await page.getByRole("search", { name: "Search postings" }).getByRole("button", { name: "Search" }).click();
+    await expect(page).toHaveURL(/\/jobs\?found=c/);
+    await expect(list.getByRole("listitem").first()).toBeVisible();
+    await expect(list).not.toContainText("Ledgerly");
+    await expect(page.getByText("1 left out by your employer list")).toBeVisible();
+  } finally {
+    await sql(`DELETE FROM "Setting" WHERE key = 'excludedEmployers'`);
+  }
+  // Without the name, it's back: nothing was removed.
+  await page.goto("/jobs");
+  await expect(list).toContainText("Ledgerly");
+});
+
+test("adds a position by hand, under Saved, and just tracks it from there (E40-2)", async ({ page }) => {
+  await page.goto("/jobs");
+  await page.getByRole("button", { name: "Add a position" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a position" });
+  await dialog.getByLabel("Title").fill("Content Designer");
+  await dialog.getByLabel("Company").fill("Tulip Health");
+  await dialog.getByLabel("Link").fill("https://jobs.example/tulip/content-designer");
+  await dialog.getByLabel("Place").fill("Utrecht");
+  await dialog.getByLabel("Salary").fill("EUR 55,000–65,000 a year");
+  await dialog.getByRole("button", { name: "Add to Saved" }).click();
+  await expect(page.getByText("Added to Saved.")).toBeVisible();
+  await expect(page).toHaveURL(/show=saved/);
+  const list = page.getByRole("list", { name: "Postings" });
+  const row = list.getByRole("button", { name: /^Content Designer/ });
+  await expect(row).toContainText("Tulip Health · Utrecht");
+  await expect(row).toContainText("Added by you");
+
+  // The same again is kept once.
+  await page.getByRole("button", { name: "Add a position" }).click();
+  await dialog.getByLabel("Title").fill("Content Designer");
+  await dialog.getByLabel("Company").fill("Tulip Health");
+  await dialog.getByLabel("Link").fill("jobs.example/tulip/content-designer");
+  await dialog.getByRole("button", { name: "Add to Saved" }).click();
+  await expect(page.getByText("That position is already in Saved.")).toBeVisible();
+  await expect(list.getByRole("button", { name: /^Content Designer/ })).toHaveCount(1);
+
+  // From it, New application: no text to read, so it says so, and Just track it starts with its title and company.
+  await row.click();
+  await page.getByRole("button", { name: "Start application →" }).click();
+  await page.waitForURL(/\/new/);
+  await expect(page.getByText("This position has no posting text yet. Paste it to have documents written, or just track it.")).toBeVisible();
+  await page.getByRole("button", { name: "Just track it" }).click();
+  const form = page.getByRole("form", { name: "Just track it" });
+  await expect(form.getByLabel("Company")).toHaveValue("Tulip Health");
+  await expect(form.getByLabel("Role")).toHaveValue("Content Designer");
+  await expect(form.getByLabel("Link", { exact: true })).toHaveValue("https://jobs.example/tulip/content-designer");
+  await form.getByRole("button", { name: "Add application" }).click();
+  await page.waitForURL(/\/applications\/c/);
+  await expect(page.getByRole("heading", { level: 1, name: "Content Designer at Tulip Health" })).toBeVisible();
+
+  // Back in Positions it shows as applied for.
+  await page.goto("/jobs?show=applied");
+  await expect(page.getByRole("list", { name: "Postings" }).getByRole("button", { name: /^Content Designer/ })).toBeVisible();
 });

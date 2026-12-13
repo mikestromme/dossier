@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { saveSettings } from "@/lib/settings-data";
-import { createTestClient, resetDatabase } from "@/test/db";
+import { createTestClient, resetDatabase, TEST_PROFILE_ID } from "@/test/db";
 
 import { countAgentQueue, loadAgentView } from "./view";
 import { withAgentScanLock } from "./scan-lock";
@@ -124,6 +124,28 @@ describe("the Agent screen's data (E16-6)", () => {
     });
     // The badge: drafts to review; what's scored waits in Positions.
     expect(await countAgentQueue()).toBe(1);
+  });
+
+  it("gives each candidate its fit estimate from its posting's score, and none for one the engine didn't add up (#530)", async () => {
+    const breakdown = { factors: [{ factor: "requirements", points: 30, max: 35, reason: "" }], cap: { at: 69, reason: "“Go” is a must-have you don't show." }, requirements: [] };
+    const score = (externalId: string, profileId: string, value: number, scoredWith = "score-posting@3", withBreakdown = true) =>
+      prisma().postingScore.create({ data: { source: "JSEARCH", externalId, profileId, score: value, reasons: [], redFlags: [], scoredWith, ...(withBreakdown ? { breakdown } : {}) } });
+    const other = await prisma().profile.create({ data: { name: "Backend", sort: 1 } });
+    await candidate("engine", 69, { covered: 3, requirements: 3 });
+    await score("engine", TEST_PROFILE_ID, 69);
+    // Another profile scored it lower: the candidate kept its best, and so does its estimate.
+    await score("engine", other.id, 40);
+    await candidate("old", 80, { covered: 3, requirements: 3 });
+    await score("old", TEST_PROFILE_ID, 80, "score-posting@2");
+    await candidate("chat", 77, { covered: 3, requirements: 3 });
+    await score("chat", TEST_PROFILE_ID, 77, "claude-chat", false);
+    await candidate("unscored", 0, { covered: 3, requirements: 3 });
+
+    const byTitle = Object.fromEntries((await loadAgentView(now)).finds.map((entry) => [entry.title, entry.estimate]));
+    expect(byTitle["Posting engine"]).toEqual({ score: 69, breakdown });
+    expect(byTitle["Posting old"]).toBeNull();
+    expect(byTitle["Posting chat"]).toBeNull();
+    expect(byTitle["Posting unscored"]).toBeNull();
   });
 
   it("says what's missing, and when the day's runs are used up", async () => {

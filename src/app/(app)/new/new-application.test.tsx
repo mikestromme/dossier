@@ -7,7 +7,7 @@ import type { JobView } from "@/lib/jobs/runner";
 
 import { cancel } from "@/lib/jobs/actions";
 
-import { addGapSkill, addSentApplication, fetchPostingText, handOffToClaude, savePostingForLater, startReadingPosting, startScoringPosting, startWritingApplication } from "./actions";
+import { addGapSkill, fetchPostingText, handOffToClaude, savePostingForLater, startReadingPosting, startScoringPosting, startWritingApplication, trackApplication } from "./actions";
 import { NewApplication } from "./new-application";
 
 vi.mock("./actions", () => ({
@@ -18,7 +18,7 @@ vi.mock("./actions", () => ({
   addGapSkill: vi.fn(),
   fetchPostingText: vi.fn(),
   handOffToClaude: vi.fn(),
-  addSentApplication: vi.fn(),
+  trackApplication: vi.fn(),
 }));
 vi.mock("@/lib/jobs/actions", () => ({ retry: vi.fn(async () => ({ ok: true, data: null })), cancel: vi.fn(async () => ({ ok: true, data: null })) }));
 vi.mock("@/components/toast", () => ({ toast: vi.fn(), toastResult: (result: unknown) => result }));
@@ -67,7 +67,7 @@ describe("the paste step (E7-1)", () => {
     expect(screen.getByRole("heading", { level: 1, name: "What are you applying for?" })).toBeInTheDocument();
     expect(screen.getByLabelText("Job posting")).toHaveAttribute("placeholder", "Paste the job posting here: the whole text, as it appears.");
     expect(screen.getByLabelText("Link to the posting")).toHaveAttribute("placeholder", "Or a link to it · optional");
-    expect(screen.getByRole("button", { name: "Add it to keep track" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Just track it" })).toBeInTheDocument();
     // Nothing about AI providers while one is set up.
     expect(screen.queryByText(/No AI provider yet/)).not.toBeInTheDocument();
   });
@@ -135,23 +135,34 @@ describe("the paste step (E7-1)", () => {
     expect(toast).toHaveBeenCalledWith("What came back from jobs.example looks like menus or links, not a job posting. Check it, or paste the posting instead.", {});
   });
 
-  it("adds one already sent, without documents or the AI (public #129)", async () => {
+  it("tracks one already sent, without documents or the AI (E40-1; public #129)", async () => {
     const user = userEvent.setup();
     render(<NewApplication {...props} aiReady={false} />);
+    // Without a provider, it opens on Just track it (E40-3).
+    expect(screen.getByRole("form", { name: "Just track it" })).toBeInTheDocument();
     await user.type(screen.getByLabelText("Job posting"), "Ledgerly is hiring.");
     await user.type(screen.getByLabelText(/^Link to the posting/), "https://jobs.example/ledgerly");
-    await user.click(screen.getByRole("button", { name: "Add it to keep track" }));
-    const form = within(screen.getByRole("form", { name: "Already sent" }));
+    const form = within(screen.getByRole("form", { name: "Just track it" }));
     expect(form.getByRole("button", { name: "Add application" })).toHaveAttribute("aria-disabled", "true");
+    // The link is the paste step's own: the same value in both.
+    expect(form.getByLabelText("Link")).toHaveValue("https://jobs.example/ledgerly");
+    // Without a provider it says documents can come once there is one.
+    expect(screen.getByRole("form", { name: "Just track it" })).toHaveTextContent("once an AI provider is set up");
     await user.type(form.getByLabelText("Company"), "Ledgerly");
     await user.type(form.getByLabelText("Role"), "Designer");
+    // Not sent yet to start, with Apply by; once sent, the day it was.
+    expect(form.getByLabelText("Where it stands")).toHaveDisplayValue("Not sent yet");
+    expect(form.getByLabelText("Apply by")).toBeInTheDocument();
+    expect(form.queryByLabelText("Sent on")).not.toBeInTheDocument();
+    await user.selectOptions(form.getByLabelText("Where it stands"), "Interview");
+    expect(form.queryByLabelText("Apply by")).not.toBeInTheDocument();
     await user.clear(form.getByLabelText("Sent on"));
     await user.type(form.getByLabelText("Sent on"), "2026-09-01");
-    await user.selectOptions(form.getByLabelText("Where it stands"), "Interview");
+    await user.type(form.getByLabelText("Note"), "Met them at a meetup.");
 
-    vi.mocked(addSentApplication).mockResolvedValueOnce({ ok: true, data: "app-9" });
+    vi.mocked(trackApplication).mockResolvedValueOnce({ ok: true, data: "app-9" });
     await user.click(form.getByRole("button", { name: "Add application" }));
-    expect(addSentApplication).toHaveBeenCalledWith({
+    expect(trackApplication).toHaveBeenCalledWith({
       posting: "Ledgerly is hiring.",
       postingUrl: "https://jobs.example/ledgerly",
       profileId: undefined,
@@ -159,11 +170,25 @@ describe("the paste step (E7-1)", () => {
       startupId: null,
       company: "Ledgerly",
       role: "Designer",
-      sentOn: "2026-09-01",
       status: "INTERVIEW",
+      sentOn: "2026-09-01",
+      deadline: null,
+      note: "Met them at a meetup.",
     });
     expect(router.push).toHaveBeenCalledWith("/applications/app-9");
     expect(startReadingPosting).not.toHaveBeenCalled();
+  });
+
+  it("tracks one not sent yet, with its Apply by, and no posting at all (E40-1)", async () => {
+    const user = userEvent.setup();
+    render(<NewApplication {...props} />);
+    await user.click(screen.getByRole("button", { name: "Just track it" }));
+    const form = within(screen.getByRole("form", { name: "Just track it" }));
+    await user.type(form.getByLabelText("Company"), "Northwind");
+    await user.type(form.getByLabelText("Apply by"), "2026-12-20");
+    vi.mocked(trackApplication).mockResolvedValueOnce({ ok: true, data: "app-10" });
+    await user.click(form.getByRole("button", { name: "Add application" }));
+    expect(trackApplication).toHaveBeenCalledWith(expect.objectContaining({ posting: "", postingUrl: "", company: "Northwind", role: "", status: "DRAFT", sentOn: null, deadline: "2026-12-20", note: "" }));
   });
 
   it("points to Settings and the Claude connector when no AI provider is set up", async () => {

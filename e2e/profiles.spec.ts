@@ -152,3 +152,33 @@ test("makes an application from the profile chosen in New application, which it 
   await expect(page.getByRole("dialog", { name: "How you fit" })).toContainText("From “Payments”");
   expect(await sql(`SELECT p.name FROM "Application" a JOIN "Profile" p ON p.id = a."profileId" WHERE a.company = 'Ledgerly' ORDER BY a."createdAt" DESC LIMIT 1`)).toEqual([{ name: "Payments" }]);
 });
+
+// A copy in another language (public #148, E36-15): the AI translates the copy's own words, and
+// names stay as written.
+test("makes a copy of a profile in another language, which its Base resume takes too", async ({ page }) => {
+  await resetData();
+  await page.goto("/profile?section=basics");
+  await switcher(page, "Senior Product Designer").click();
+  await page.getByRole("menuitem", { name: "New profile…" }).click();
+  const dialog = page.getByRole("dialog", { name: "New profile" });
+  await dialog.getByLabel("Name").fill("Auf Deutsch");
+  await dialog.getByRole("radio", { name: "A copy" }).click();
+  await expect(dialog.getByLabel("Translate into")).toHaveValue("");
+  await dialog.getByLabel("Translate into").selectOption("German");
+  await expectAccessible(page);
+  await dialog.getByRole("button", { name: "Make profile" }).click();
+  await expect(page.getByText("Made “Auf Deutsch”, in German. Check it over before you use it.")).toBeVisible({ timeout: 20_000 });
+  await expect(switcher(page, "Auf Deutsch")).toBeVisible();
+
+  const [copy] = await sql<{ id: string; headline: string; language: string }>(`SELECT id, headline, settings->>'resumeLanguage' AS language FROM "Profile" WHERE name = 'Auf Deutsch'`);
+  expect(copy).toMatchObject({ headline: "Senior Product Designer (German)", language: "German" });
+  // Titles are translated; the names of companies stay as written; the original is as it was.
+  const roles = await sql<{ role: string; company: string }>(`SELECT role, company FROM "Experience" WHERE "profileId" = $1 ORDER BY sort, "createdAt"`, [copy.id]);
+  expect(roles.every((role) => role.role.endsWith("(German)"))).toBe(true);
+  expect(roles.map((role) => role.company)).toEqual(expect.arrayContaining(["Northwind Logistics", "Fieldnote", "Studio Brik"]));
+  expect((await sql<{ headline: string }>(`SELECT headline FROM "Profile" WHERE name = 'Senior Product Designer'`))[0].headline).toBe("Senior Product Designer");
+
+  // Its tokens are on their own row.
+  await page.goto("/usage");
+  await expect(page.getByRole("row", { name: /^Translating profiles/ }).getByRole("cell").first()).toHaveText("1");
+});

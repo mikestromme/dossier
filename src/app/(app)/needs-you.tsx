@@ -17,6 +17,7 @@ export function needsYouHref(item: Pick<NeedsYouItem, "id" | "tab" | "action">):
   if (item.action === "Follow up") query.set("tab", "email");
   if (item.action === "Prepare") query.set("start", "prepare");
   if (item.action === "Follow up") query.set("start", "follow-up");
+  if (item.action === "Mark as sent") query.set("start", "mark-sent");
   const text = query.toString();
   return `/applications/${item.id}${text ? `?${text}` : ""}`;
 }

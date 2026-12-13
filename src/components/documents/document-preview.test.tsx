@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { countPages, DocumentPreview } from "./document-preview";
+import { countPages, DocumentPreview, sheetPaint } from "./document-preview";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -24,6 +24,26 @@ function page(height: number, { unit = 0.5, pageHeight = 905 } = {}) {
   pages.push(element);
   return element;
 }
+
+describe("sheetPaint (E35-1)", () => {
+  it("asks the sheets for nothing in a theme that keeps inside its margins", () => {
+    expect(sheetPaint(getComputedStyle(page(905)), "")).toEqual({ style: {}, bar: false, dir: "ltr" });
+  });
+
+  it("passes the page's colour and its edge bar on to the sheets, on the side the document starts at", () => {
+    const element = page(905);
+    element.style.setProperty("--sheet-bg", "#fef1e7");
+    expect(sheetPaint(getComputedStyle(element), "ltr")).toEqual({ style: { background: "#fef1e7" }, bar: false, dir: "ltr" });
+    element.style.setProperty("--bar-width", "26");
+    element.style.setProperty("--bar-inset", "36");
+    element.style.setProperty("--accent", "#2a43d1");
+    expect(sheetPaint(getComputedStyle(element), "rtl")).toEqual({
+      style: { background: "#fef1e7", "--bar-width": "26", "--bar-inset": "36", "--accent": "#2a43d1" },
+      bar: true,
+      dir: "rtl",
+    });
+  });
+});
 
 describe("countPages", () => {
   it("counts a page that isn't full as one", () => {

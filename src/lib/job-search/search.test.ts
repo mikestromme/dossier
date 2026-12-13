@@ -4,18 +4,26 @@ import { cached, CACHE_TTL_MS, clearJobSearchCache, remember } from "./cache";
 import { countryCodeFor, countryName, COUNTRIES } from "./countries";
 import { jobSearchError } from "./errors";
 import {
+  DEFAULT_FILTERS,
   defaultSearch,
   describeSearch,
   experienceRangeAskedFor,
   EMPTY_QUERY,
+  fitsPay,
+  libraryFromParams,
+  libraryHref,
+  SALARY_STEPS,
+  showsForSalary,
   foundPostingSchema,
   latestRole,
   linkKey,
   postedAgo,
   postingKey,
   postingText,
+  payAskedLabel,
   queryFromParams,
   safeLink,
+  searchChips,
   searchHref,
   searchQuerySchema,
   viewFromParams,
@@ -77,6 +85,116 @@ describe("search in the URL", () => {
     expect(searchQuerySchema.parse({ ...EMPTY_QUERY, keywords: " designer ", country: "DE" })).toMatchObject({ keywords: "designer", country: "de" });
     expect(searchQuerySchema.safeParse({ ...EMPTY_QUERY, radiusKm: 30 }).success).toBe(false);
     expect(searchQuerySchema.safeParse({ ...EMPTY_QUERY, country: "deu" }).success).toBe(false);
+  });
+});
+
+describe("Pays at least (E37-4, public issue 113)", () => {
+  const de = { country: "de", payMin: 60000 };
+  const eur = (min: number | null, max: number | null) => ({ salary: "", pay: { min, max, currency: "EUR", period: "year" as const } });
+
+  it("keeps a posting whose range starts at the minimum or over it, and leaves out one that starts under", () => {
+    expect(fitsPay(eur(60000, 75000), de)).toBe(true);
+    expect(fitsPay(eur(65000, 65000), de)).toBe(true);
+    expect(fitsPay(eur(55000, 70000), de)).toBe(false);
+    expect(fitsPay(eur(40000, 50000), de)).toBe(false);
+    // "From": only a lower end. "Up to": only an upper end, which is all there is to compare.
+    expect(fitsPay(eur(60000, null), de)).toBe(true);
+    expect(fitsPay(eur(59999, null), de)).toBe(false);
+    expect(fitsPay(eur(null, 70000), de)).toBe(true);
+    expect(fitsPay(eur(null, 50000), de)).toBe(false);
+  });
+
+  it("takes a range that reaches the minimum only at its upper end, when the search says so", () => {
+    expect(fitsPay(eur(55000, 70000), { ...de, payReach: true })).toBe(true);
+    expect(fitsPay(eur(40000, 50000), { ...de, payReach: true })).toBe(false);
+  });
+
+  it("keeps a posting without a salary, or leaves it out, as the search says", () => {
+    expect(fitsPay({ salary: "" }, de)).toBe(true);
+    expect(fitsPay({ salary: "Competitive" }, de)).toBe(true);
+    expect(fitsPay({ salary: "" }, { ...de, payNeedsSalary: true })).toBe(false);
+    expect(fitsPay({ salary: "Competitive", pay: null }, { ...de, payNeedsSalary: true })).toBe(false);
+    // A salary written as text is read when it reads one way.
+    expect(fitsPay({ salary: "EUR 40,000–50,000 a year" }, de)).toBe(false);
+    expect(fitsPay({ salary: "€65k a year" }, { ...de, payNeedsSalary: true })).toBe(true);
+  });
+
+  it("never converts: another currency is kept, or left out, whatever the amount", () => {
+    const usd = { salary: "", pay: { min: 30000, max: 40000, currency: "USD", period: "year" as const } };
+    expect(fitsPay(usd, de)).toBe(true);
+    expect(fitsPay(usd, { ...de, payNeedsCurrency: true })).toBe(false);
+    expect(fitsPay({ ...usd, pay: { ...usd.pay, min: 300000, max: 400000 } }, { ...de, payNeedsCurrency: true })).toBe(false);
+    // A currency that isn't said counts as the search's own.
+    const unsaid = { salary: "", pay: { min: 70000, max: 70000, currency: "", period: "year" as const } };
+    expect(fitsPay(unsaid, { ...de, payNeedsCurrency: true })).toBe(true);
+    expect(fitsPay({ ...unsaid, pay: { ...unsaid.pay, min: 50000, max: 50000 } }, de)).toBe(false);
+    // In a country whose currency isn't known here, any currency is compared.
+    expect(fitsPay(usd, { country: "aq", payMin: 60000, payNeedsCurrency: true })).toBe(false);
+  });
+
+  it("asks nothing without an amount, whatever its options say", () => {
+    expect(fitsPay(eur(1, 2), { country: "de" })).toBe(true);
+    expect(fitsPay({ salary: "" }, { country: "de", payNeedsSalary: true })).toBe(true);
+  });
+
+  it("is in the search's chips, its line and its address", () => {
+    const query = { ...EMPTY_QUERY, keywords: "designer", country: "de", payMin: 60000, payReach: true as const, payNeedsSalary: true as const, payNeedsCurrency: true as const };
+    expect(payAskedLabel(query)).toBe("From EUR 60,000 a year");
+    expect(payAskedLabel({ country: "aq", payMin: 60000 })).toBe("From 60,000 a year");
+    expect(payAskedLabel({ country: "de" })).toBe("");
+    expect(searchChips(query, "Germany")).toContain("From EUR 60,000 a year");
+    expect(describeSearch(query, "Germany")).toBe("designer · Germany · From EUR 60,000 a year");
+    expect(searchHref(query)).toBe("/jobs?q=designer&country=de&pay=60000&payTop=1&paySalary=1&payCurrency=1");
+    expect(queryFromParams({ q: "designer", country: "de", pay: "60000", payTop: "1", paySalary: "1", payCurrency: "1" })).toEqual(query);
+    // Only the amount, with both kept, as a search starts.
+    const plain = { ...EMPTY_QUERY, keywords: "designer", country: "de", payMin: 60000 };
+    expect(searchHref(plain)).toBe("/jobs?q=designer&country=de&pay=60000");
+    expect(queryFromParams({ q: "designer", country: "de", pay: "60000" })).toEqual(plain);
+    // Its options mean nothing without an amount, and an amount that isn't one is none.
+    expect(queryFromParams({ q: "designer", country: "de", payTop: "1", paySalary: "1" })).toEqual({ ...EMPTY_QUERY, keywords: "designer", country: "de" });
+    for (const pay of ["abc", "-5", "0", "1.5", "999999999999"]) expect(queryFromParams({ q: "designer", country: "de", pay })).not.toHaveProperty("payMin");
+    expect(searchQuerySchema.safeParse({ ...plain, payMin: 0 }).success).toBe(false);
+    expect(searchQuerySchema.safeParse(query).success).toBe(true);
+  });
+});
+
+describe("the Salary filter in Positions (E37-5)", () => {
+  const paid = (min: number | null, max: number | null, currency = "EUR") => ({ pay: { min, max, currency, period: "year" as const } });
+
+  it("shows what reaches the amount at its lower end, and hides what's under", () => {
+    expect(showsForSalary(paid(60000, 75000), 60000, "EUR")).toBe(true);
+    expect(showsForSalary(paid(59000, 90000), 60000, "EUR")).toBe(false);
+    expect(showsForSalary(paid(null, 70000), 60000, "EUR")).toBe(true);
+    expect(showsForSalary(paid(null, 50000), 60000, "EUR")).toBe(false);
+  });
+
+  it("keeps showing a posting without a salary as numbers, and one in another currency: nothing is converted", () => {
+    expect(showsForSalary({}, 60000, "EUR")).toBe(true);
+    expect(showsForSalary({ pay: null }, 60000, "EUR")).toBe(true);
+    expect(showsForSalary(paid(30000, 40000, "USD"), 60000, "EUR")).toBe(true);
+    // A currency that isn't said, or no currency to compare in: the numbers as they are.
+    expect(showsForSalary(paid(30000, 40000, ""), 60000, "EUR")).toBe(false);
+    expect(showsForSalary(paid(30000, 40000, "USD"), 60000, "")).toBe(false);
+  });
+
+  it("is in the address with the fit estimate's filter, which is out of it when it's any (#530)", () => {
+    expect(libraryFromParams({}).estimate).toBeNull();
+    expect(libraryFromParams({ estimate: "70" }).estimate).toBe(70);
+    for (const estimate of ["0", "101", "7.5", "abc", "-5"]) expect(libraryFromParams({ estimate }).estimate).toBeNull();
+    expect(libraryHref({ ...DEFAULT_FILTERS, estimate: 70 })).toBe("/jobs?estimate=70");
+    expect(libraryHref({ ...DEFAULT_FILTERS, covers: "half", estimate: 80, pay: 60000, payCurrency: "EUR" })).toBe("/jobs?covers=half&estimate=80&salary=60000&salaryIn=EUR");
+  });
+
+  it("is in the address with its currency, and out of it when it's any", () => {
+    expect(libraryFromParams({})).toMatchObject({ pay: null, payCurrency: "" });
+    expect(libraryFromParams({ salary: "60000", salaryIn: "eur" })).toMatchObject({ pay: 60000, payCurrency: "EUR" });
+    expect(libraryFromParams({ salary: "60000" })).toMatchObject({ pay: 60000, payCurrency: "" });
+    for (const salary of ["abc", "0", "-1", "1.5", "99999999999"]) expect(libraryFromParams({ salary, salaryIn: "EUR" })).toMatchObject({ pay: null, payCurrency: "" });
+    expect(libraryFromParams({ salary: "60000", salaryIn: "euros" })).toMatchObject({ pay: 60000, payCurrency: "" });
+    expect(libraryHref({ ...DEFAULT_FILTERS, pay: 60000, payCurrency: "EUR" })).toBe("/jobs?salary=60000&salaryIn=EUR");
+    expect(libraryHref({ ...DEFAULT_FILTERS, covers: "half", pay: 80000 })).toBe("/jobs?covers=half&salary=80000");
+    expect(libraryHref(DEFAULT_FILTERS)).toBe("/jobs");
+    expect(SALARY_STEPS[0]).toBe(30000);
   });
 });
 

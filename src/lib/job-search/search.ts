@@ -2,9 +2,11 @@ import { z } from "zod";
 
 import { daysBetween, formatShortCalendarDate } from "@/lib/dates";
 import type { PostingFit } from "@/lib/fit";
+import { payFromText, paySchema, type Pay } from "@/lib/pay";
 import { byBestFit, COVERS, coverageOf, type Covers } from "@/lib/posting-coverage";
 
 import { countryCodeFor } from "./countries";
+import { currencyOfCountry } from "./currencies";
 import { sourceInfo } from "./sources";
 
 export { isJobSource } from "./sources";
@@ -58,6 +60,9 @@ export const EXPERIENCE_LEVELS = [
 export type ExperienceLevel = (typeof EXPERIENCE_LEVELS)[number]["value"];
 const LEVEL_VALUES = EXPERIENCE_LEVELS.map((option) => option.value) as [ExperienceLevel, ...ExperienceLevel[]];
 
+/** The most "Pays at least" can be: past this it's a typing mistake. */
+export const PAY_MIN_MOST = 100_000_000;
+
 /** One search, as every source gets it. */
 export const searchQuerySchema = z.object({
   keywords: z.string().trim().max(200),
@@ -77,8 +82,43 @@ export const searchQuerySchema = z.object({
   experience: z.enum(LEVEL_VALUES).optional(),
   /** The highest level, when the search asks for a range from `experience` (E24-6), such as a profile's "Senior to Lead or director". */
   experienceTo: z.enum(LEVEL_VALUES).optional(),
+  /** "Pays at least" (E37-4, public issue 113): an amount a year, in the currency of the country searched. Missing for any. */
+  payMin: z.number().int().positive().max(PAY_MIN_MOST).optional(),
+  /** Also takes a range that reaches the minimum only at its upper end; missing compares the lower end. */
+  payReach: z.literal(true).optional(),
+  /** Leaves out postings that say no salary; missing keeps them. */
+  payNeedsSalary: z.literal(true).optional(),
+  /** Leaves out postings paid in another currency; missing keeps them. Nothing is converted. */
+  payNeedsCurrency: z.literal(true).optional(),
 });
 export type SearchQuery = z.output<typeof searchQuerySchema>;
+
+/** The pay a search asks for, as its own fields, or nothing for any. */
+type PayAsked = Pick<SearchQuery, "payMin" | "payReach" | "payNeedsSalary" | "payNeedsCurrency">;
+
+/**
+ * Whether a posting may enter Positions for the pay a search asks for
+ * (E37-4). Its lower end is what's compared, or its upper end when the
+ * search takes that. One without a salary as numbers, or in another
+ * currency, is kept unless the search leaves those out: nothing is
+ * converted, and a currency that isn't said counts as the search's own.
+ */
+export function fitsPay(posting: { pay?: Pay | null; salary: string }, query: PayAsked & Pick<SearchQuery, "country">): boolean {
+  if (!query.payMin) return true;
+  const pay = posting.pay ?? payFromText(posting.salary);
+  if (!pay) return !query.payNeedsSalary;
+  const currency = currencyOfCountry(query.country);
+  if (pay.currency && currency && pay.currency !== currency) return !query.payNeedsCurrency;
+  // "Up to 70,000" says no lower end: its upper end is all there is to compare.
+  const [low, high] = [pay.min ?? pay.max!, pay.max ?? pay.min!];
+  return (query.payReach ? high : low) >= query.payMin;
+}
+
+/** "From EUR 60,000 a year", for a search's chips and its line; empty for any. */
+export function payAskedLabel(query: Pick<SearchQuery, "payMin" | "country">): string {
+  if (!query.payMin) return "";
+  return ["From", currencyOfCountry(query.country), query.payMin.toLocaleString("en-US"), "a year"].filter(Boolean).join(" ");
+}
 
 /** The level a search asks for, the lowest of a range, or null for any. */
 export const experienceAskedFor = (query: Pick<SearchQuery, "experience">): Exclude<ExperienceLevel, "any"> | null =>
@@ -116,6 +156,8 @@ export const foundPostingSchema = z.object({
   remote: z.boolean().nullable(),
   /** As the source writes it, e.g. "EUR 60,000–75,000 a year"; empty when there's none. */
   salary: z.string().max(200),
+  /** The salary as numbers, a year (E37-3), when the source gave amounts or its text reads without doubt; absent otherwise. */
+  pay: paySchema.nullable().optional(),
   postedAt: z.iso.datetime().nullable(),
   /** Where to read it or apply: always http(s), or empty. */
   url: z
@@ -137,6 +179,8 @@ export type SearchPage = {
   next: string | null;
   /** Said with the portal's count, in words for the screen: "Couldn't read acme." */
   note?: string;
+  /** How many postings the employer list left out of this page (#236); missing for none. */
+  employers?: number;
 };
 
 /**
@@ -149,6 +193,12 @@ export type ProfileFit = PostingFit & { profileId: string; profileName: string; 
 export const bestFit = (scores: readonly ProfileFit[]): ProfileFit | null =>
   scores.reduce<ProfileFit | null>((best, fit) => (best === null || byBestFit({ coverage: coverageOf(fit), at: 0 }, { coverage: coverageOf(best), at: 0 }) < 0 ? fit : best), null);
 
+/** The longest reason a dismissal keeps (E38-4). */
+export const DISMISS_REASON_MAX = 200;
+
+/** A dismissal's reason as it's kept: one line, at most DISMISS_REASON_MAX characters. */
+export const dismissReasonOf = (reason: string): string => reason.replace(/\s+/g, " ").trim().slice(0, DISMISS_REASON_MAX);
+
 /** Where a posting stands for the user (E14-5). */
 export type PostingState = {
   /** Its row, when it's stored. */
@@ -157,6 +207,8 @@ export type PostingState = {
   new: boolean;
   saved: boolean;
   dismissed: boolean;
+  /** Why it was dismissed, when the user or Claude said (E38-4); empty otherwise. */
+  dismissReason: string;
   /** The application made from it, or from the same link before Find jobs. */
   applicationId: string | null;
   /** Its best score of the profiles it was scored against (#208, E25-5), or null before it's scored. */
@@ -218,6 +270,7 @@ export function searchChips(query: SearchQuery, countryName: string, source?: st
     query.remoteOnly ? "Remote only" : "",
     levels.length > 1 ? `${levels[0]} to ${levels.at(-1)}` : (levels[0] ?? ""),
     posted && posted.value !== "any" ? posted.label : "Any time",
+    payAskedLabel(query),
   ].filter(Boolean);
 }
 
@@ -227,7 +280,7 @@ export function describeSearch(query: SearchQuery, countryName: string, source?:
   const posted = POSTED_WITHIN.find((option) => option.value === query.postedWithin);
   const levels = (experienceRangeAskedFor(query) ?? []).map((value) => EXPERIENCE_LEVELS.find((option) => option.value === value)!.label);
   const level = levels.length > 1 ? `${levels[0]} to ${levels.at(-1)}` : (levels[0] ?? "");
-  return [query.keywords, where, query.remoteOnly ? "Remote only" : "", posted && posted.value !== "any" ? posted.label : "", level].filter(Boolean).join(" · ");
+  return [query.keywords, where, query.remoteOnly ? "Remote only" : "", posted && posted.value !== "any" ? posted.label : "", level, payAskedLabel(query)].filter(Boolean).join(" · ");
 }
 
 /** Identifies a posting across searches. */
@@ -287,6 +340,19 @@ export function queryFromParams(params: Record<string, string | string[] | undef
     postedWithin: posted ?? "any",
     ...(level && level !== "any" ? { experience: level } : {}),
     ...(level && level !== "any" && levelTo && levelTo !== "any" && levelTo !== level ? { experienceTo: levelTo } : {}),
+    ...payFromParams(params),
+  };
+}
+
+/** "Pays at least" and its options in the URL: pay=60000&payTop=1&paySalary=1&payCurrency=1. The options count only with an amount. */
+function payFromParams(params: Record<string, string | string[] | undefined>): PayAsked {
+  const amount = Number(one(params.pay));
+  if (!Number.isInteger(amount) || amount <= 0 || amount > PAY_MIN_MOST) return {};
+  return {
+    payMin: amount,
+    ...(one(params.payTop) === "1" ? { payReach: true as const } : {}),
+    ...(one(params.paySalary) === "1" ? { payNeedsSalary: true as const } : {}),
+    ...(one(params.payCurrency) === "1" ? { payNeedsCurrency: true as const } : {}),
   };
 }
 
@@ -304,6 +370,8 @@ export const searchPortalSchema = z.object({
   message: z.string().nullable().catch(null),
   /** What kind of problem stopped it (SearchProblem's), for Settings' status (E34-1); missing before then. */
   problem: z.string().optional().catch(undefined),
+  /** How many of what it found were left out by the employer list (#236); missing for none, and before it. */
+  employers: z.number().int().min(0).optional().catch(undefined),
 });
 export type SearchPortal = z.output<typeof searchPortalSchema>;
 
@@ -354,7 +422,28 @@ export type LibraryFilters = {
   fits: string | null;
   /** "Best fit" (E32-2), or the newest found first. */
   sort: LibrarySort;
+  /** "Salary" (E37-5): at least this much a year, by a posting's lower end; null for any. It hides, and removes nothing. */
+  pay: number | null;
+  /** The currency the amount is in ("EUR"): a posting in another one can't be compared, so it stays. Empty compares each posting's numbers as they are. */
+  payCurrency: string;
+  /** "Estimate" (#530): at least this fit estimate out of 100, by the profile Fits names or each posting's best; null for any. */
+  estimate: number | null;
 };
+
+/** The amounts the Salary filter offers, a year. */
+export const SALARY_STEPS = [30_000, 40_000, 50_000, 60_000, 70_000, 80_000, 100_000, 120_000, 150_000] as const;
+
+/**
+ * Whether Positions shows a posting under the Salary filter (E37-5): its
+ * lower end reaches the amount. One without a salary as numbers stays, and
+ * so does one in another currency, since nothing is converted.
+ */
+export function showsForSalary(posting: { pay?: Pay | null }, least: number, currency: string): boolean {
+  const pay = posting.pay;
+  if (!pay) return true;
+  if (pay.currency && currency && pay.currency !== currency) return true;
+  return (pay.min ?? pay.max!) >= least;
+}
 
 export const LIBRARY_SORTS = ["fit", "new"] as const;
 type LibrarySort = (typeof LIBRARY_SORTS)[number];
@@ -366,7 +455,7 @@ export const FOUND_BY_AGENT = "agent";
 export const foundSearchIds = (found: string | null): string[] | null =>
   found && found !== FOUND_BY_AGENT ? found.split(",").map((id) => id.trim()).filter(Boolean) : null;
 
-export const DEFAULT_FILTERS: LibraryFilters = { tab: "positions", show: "open", found: null, portal: null, age: "any", covers: "any", fits: null, sort: "fit" };
+export const DEFAULT_FILTERS: LibraryFilters = { tab: "positions", show: "open", found: null, portal: null, age: "any", covers: "any", fits: null, sort: "fit", pay: null, payCurrency: "", estimate: null };
 
 /**
  * The library's filters in the URL. Links from before E22-5 still work:
@@ -388,7 +477,23 @@ export function libraryFromParams(params: Record<string, string | string[] | und
     covers,
     fits: one(params.fits).trim().slice(0, 100) || null,
     sort: one(params.sort) === "new" ? "new" : "fit",
+    ...salaryFromParams(params),
+    estimate: estimateFromParams(one(params.estimate)),
   };
+}
+
+/** "Estimate" in the URL (#530): estimate=70, a whole number from 1 to 100; anything else is any. */
+function estimateFromParams(value: string): number | null {
+  const amount = Number(value);
+  return Number.isInteger(amount) && amount >= 1 && amount <= 100 ? amount : null;
+}
+
+/** The Salary filter in the URL: salary=60000&salaryIn=EUR. */
+function salaryFromParams(params: Record<string, string | string[] | undefined>): Pick<LibraryFilters, "pay" | "payCurrency"> {
+  const amount = Number(one(params.salary));
+  if (!Number.isInteger(amount) || amount <= 0 || amount > PAY_MIN_MOST) return { pay: null, payCurrency: "" };
+  const currency = one(params.salaryIn).trim().toUpperCase();
+  return { pay: amount, payCurrency: /^[A-Z]{3}$/.test(currency) ? currency : "" };
 }
 
 /** The Positions URL for some filters, leaving out the defaults. */
@@ -402,6 +507,11 @@ export function libraryHref(filters: Partial<LibraryFilters>): string {
   if (filters.covers && filters.covers !== "any") params.set("covers", filters.covers);
   if (filters.fits) params.set("fits", filters.fits);
   if (filters.sort === "new") params.set("sort", "new");
+  if (filters.estimate) params.set("estimate", String(filters.estimate));
+  if (filters.pay) {
+    params.set("salary", String(filters.pay));
+    if (filters.payCurrency) params.set("salaryIn", filters.payCurrency);
+  }
   const query = params.toString();
   return query ? `/jobs?${query}` : "/jobs";
 }
@@ -428,6 +538,12 @@ export function searchHref(query: SearchQuery): string {
   if (levels) {
     params.set("level", levels[0]);
     if (levels.length > 1) params.set("levelTo", levels.at(-1)!);
+  }
+  if (query.payMin) {
+    params.set("pay", String(query.payMin));
+    if (query.payReach) params.set("payTop", "1");
+    if (query.payNeedsSalary) params.set("paySalary", "1");
+    if (query.payNeedsCurrency) params.set("payCurrency", "1");
   }
   return `/jobs?${params.toString()}`;
 }

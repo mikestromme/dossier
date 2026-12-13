@@ -53,7 +53,16 @@ export default async function NewApplicationPage({ searchParams }: PageProps<"/n
       fresh={fresh !== undefined}
       fromPosting={
         fromFindJobs
-          ? { id: fromFindJobs.id, text: postingText(fromFindJobs), url: fromFindJobs.url, complete: fromFindJobs.complete }
+          ? {
+              id: fromFindJobs.id,
+              text: postingText(fromFindJobs),
+              url: fromFindJobs.url,
+              complete: fromFindJobs.complete,
+              // For Just track it (E40-1), and to say so when a position added by hand has no text at all (E40-2).
+              title: fromFindJobs.title,
+              company: fromFindJobs.company,
+              noText: !fromFindJobs.description.trim(),
+            }
           : startup && {
               id: null,
               startup: { id: startup.id, company: startup.company },

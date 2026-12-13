@@ -31,6 +31,8 @@ export type ApplicationRow = {
   quietDays: number | null;
   /** Which tailored documents it has. */
   docs: { resume: boolean; letter: boolean };
+  /** Only tracked (E40-1): no documents, and nothing read or matched by the AI, so nothing asks for them. */
+  tracked: boolean;
   /** The employer's latest mail: when, and from whom. */
   lastReply: { on: string; from: string } | null;
   /** Replies waiting for an answer (E15-3). */
@@ -61,6 +63,15 @@ export type RowOptions = {
   now?: Date;
 };
 
+/**
+ * Whether an application is only tracked (E40-1): added with "Just track it", or sent before Dossier, so it has no
+ * documents and the AI never read or matched its posting. Nothing then asks for documents on it; a draft's next step
+ * is to send it. Writing a resume or a letter for it later makes it an ordinary application. No column says so: a
+ * draft from New application has been read, and one being written already has its match.
+ */
+export const isOnlyTracked = (application: { documents: readonly unknown[]; extractedWith: string | null; match: unknown }) =>
+  application.documents.length === 0 && !application.extractedWith && (application.match === null || application.match === undefined);
+
 /** Every application, archived ones only when asked for, sorted for the list; agent drafts once approved (#195). */
 export async function loadApplicationRows({ archived, sort }: { archived: boolean; sort: Sort }, { timeZone, quietDays = 7, replies, now = new Date() }: RowOptions = {}) {
   const applications = await prisma.application.findMany({
@@ -86,6 +97,7 @@ export async function loadApplicationRows({ archived, sort }: { archived: boolea
       updatedAt: true,
       boardSort: true,
       documents: { select: { kind: true } },
+      extractedWith: true,
       events: { select: { at: true }, orderBy: { at: "desc" }, take: 1 },
       emails: { where: { dismissedAt: null }, select: { sentAt: true, direction: true, fromName: true, fromAddress: true }, orderBy: { sentAt: "desc" } },
     },
@@ -124,6 +136,7 @@ export async function loadApplicationRows({ archived, sort }: { archived: boolea
         resume: application.documents.some((document) => document.kind === DocumentKind.RESUME),
         letter: application.documents.some((document) => document.kind === DocumentKind.COVER_LETTER),
       },
+      tracked: isOnlyTracked(application),
       lastReply: lastIncoming ? { on: formatShortDay(lastIncoming.sentAt, timeZone, now), from: lastIncoming.fromName.trim() || lastIncoming.fromAddress } : null,
       waiting,
       nextInterview: application.status === "INTERVIEW" && application.nextInterviewAt ? formatDateTime(application.nextInterviewAt, timeZone, now) : null,

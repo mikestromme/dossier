@@ -27,6 +27,8 @@ export type DashboardApplication = {
   decideBy?: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Only tracked (E40-1): no documents, and nothing read or matched by the AI; a draft's next step is to send it. */
+  tracked?: boolean;
 };
 
 /**
@@ -62,7 +64,7 @@ export type NeedsYouItem = {
   /** Due this week or overdue: drawn in the warning colour, and counted in "N things need you this week". */
   soon: boolean;
   /** The row's button. */
-  action: "Answer" | "Review offer" | "Prepare" | "Finish draft" | "Follow up" | "Update" | "Add the date";
+  action: "Answer" | "Review offer" | "Prepare" | "Finish draft" | "Mark as sent" | "Follow up" | "Update" | "Add the date";
   /** Where the button opens, when not the application's first tab. */
   tab?: "conversation";
 };
@@ -274,6 +276,10 @@ function needsYou(
     if (status === ApplicationStatus.OFFER) {
       if (flag?.kind === "decide-by") due({ reason: "An offer is waiting on your decision.", action: "Review offer" });
       else later({ reason: "An offer is waiting on your decision.", action: "Review offer" });
+    } else if (status === ApplicationStatus.DRAFT && application.tracked) {
+      // Only tracked (E40-1): nothing asks for documents; what's next is to send it.
+      if (flag?.kind === "apply-by") due({ reason: "Not sent yet.", action: "Mark as sent" });
+      else later({ reason: "Not sent yet. Mark it as sent once it's out.", action: "Mark as sent" });
     } else if (status === ApplicationStatus.DRAFT) {
       if (flag?.kind === "apply-by") due({ reason: "Still a draft.", action: "Finish draft" });
       else later({ reason: "Still a draft. Ready when you are.", action: "Finish draft" });

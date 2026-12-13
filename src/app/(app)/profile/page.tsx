@@ -16,7 +16,7 @@ export const metadata: Metadata = { title: "Profile" };
  * profile in `?profile=`, or else the one last opened (E24-2).
  */
 export default async function ProfilePage({ searchParams }: PageProps<"/profile">) {
-  const { section, profile: asked } = await searchParams;
+  const { section, profile: asked, entry } = await searchParams;
   const profileId = await openProfileId(typeof asked === "string" ? asked : null);
   const [profile, settings, profiles, levels, workplace, roleUsage, demand] = await Promise.all([
     loadProfile(profileId),
@@ -41,6 +41,7 @@ export default async function ProfilePage({ searchParams }: PageProps<"/profile"
       sections={settings.resumeSections}
       roleUsage={roleUsage}
       demand={demand}
+      entry={typeof entry === "string" ? entry : null}
     />
   );
 }

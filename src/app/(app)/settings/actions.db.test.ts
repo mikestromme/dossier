@@ -1,14 +1,15 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { decryptApiKey } from "@/lib/ai/api-key";
+import { GUIDANCE, GUIDANCE_MAX } from "@/lib/ai/guidance";
 import { MockProvider } from "@/lib/ai/providers/mock";
-import { loadSettings } from "@/lib/settings-data";
+import { loadSettings, saveSettings } from "@/lib/settings-data";
 import { createTestClient, resetDatabase } from "@/test/db";
 
 import { seedBuiltIns } from "../../../../prisma/seed/built-ins";
 
 import { json, stubFetch } from "@/lib/ai/test-http";
-import { DECISIONS_KEY, decryptSecret, JOB_SOURCE_KEY, OPENROUTER_SCORING_KEY, TYPESAFE_KEY } from "@/lib/secrets";
+import { DECISIONS_KEY, decryptSecret, JOB_SOURCE_KEY, OPENROUTER_SCORING_KEY, SCORING_AI_KEY, TYPESAFE_KEY } from "@/lib/secrets";
 import { clearJobSearchCache } from "@/lib/job-search/cache";
 import { jsearchV2LastPage } from "@/test/job-search-fixtures";
 
@@ -21,10 +22,16 @@ import {
   addConnectorRedirect,
   disconnectApps,
   removeConnectorRedirect,
+  restoreGuidanceText,
+  saveGuidanceText,
   listAiModels,
   saveAiProvider,
+  saveAiThinking,
   saveAiTimeout,
   saveApiKey,
+  saveScoringAiProvider,
+  saveScoringApiKey,
+  testScoringAiConnection,
   saveScorer,
   saveOpenRouterScoringModel,
   saveScoringKey,
@@ -96,6 +103,56 @@ describe("saveAiProvider", () => {
     expect((await settings()).apiKeyEnc).toBeNull();
     // Back on the first server, it stays gone.
     expect(await saveAiProvider({ provider: "OPENAI", baseUrl: "https://openrouter.ai/api/v1", model: "" })).toEqual({ ok: true, data: { keyState: "none", keyEnding: null } });
+  });
+});
+
+describe("the separate scoring provider (public issue 170)", () => {
+  it("saves a provider and its key apart from the main one's, and null turns it off with everything it had", async () => {
+    await saveAiProvider({ provider: "LOCAL", baseUrl: "", model: "qwen2.5:3b" });
+    await saveScoringAiProvider({ provider: "OPENAI", baseUrl: "https://openrouter.ai/v1", model: "" });
+    expect(await saveScoringApiKey({ provider: "OPENAI", change: { action: "set", value: "sk-score-secret" } })).toEqual({ ok: true, data: { keyState: "set", keyEnding: "cret" } });
+    const saved = await settings();
+    expect(decryptSecret(SCORING_AI_KEY, saved.scoringApiKeyEnc!)).toBe("sk-score-secret");
+    expect(saved).toMatchObject({ provider: "LOCAL", apiKeyEnc: null });
+
+    expect(await saveScoringAiProvider({ provider: null, baseUrl: "x", model: "y" })).toEqual({ ok: true, data: { keyState: "none", keyEnding: null } });
+    expect(await settings()).toMatchObject({ scoringProvider: null, scoringBaseUrl: null, scoringModel: null, scoringApiKeyEnc: null, provider: "LOCAL" });
+  });
+
+  it("keeps the key for another path or model, and removes it for another host or provider", async () => {
+    await saveScoringAiProvider({ provider: "OPENAI", baseUrl: "https://openrouter.ai/v1", model: "" });
+    await saveScoringApiKey({ provider: "OPENAI", change: { action: "set", value: "sk-or-secret" } });
+    expect(await saveScoringAiProvider({ provider: "OPENAI", baseUrl: "https://openrouter.ai/api/v1", model: "m" })).toEqual({ ok: true, data: { keyState: "set", keyEnding: "cret" } });
+    expect(await saveScoringAiProvider({ provider: "OPENAI", baseUrl: "https://api.deepseek.com", model: "" })).toEqual({ ok: true, data: { keyState: "none", keyEnding: null, keyRemoved: true } });
+
+    await saveScoringApiKey({ provider: "OPENAI", change: { action: "set", value: "sk-again" } });
+    await saveScoringAiProvider({ provider: "ANTHROPIC", baseUrl: "", model: "" });
+    expect((await settings()).scoringApiKeyEnc).toBeNull();
+  });
+
+  it("turns the override on when a key is saved without one, and removes the key only when asked", async () => {
+    await saveScoringApiKey({ provider: "MISTRAL", change: { action: "set", value: "sk-mistral" } });
+    expect(await settings()).toMatchObject({ scoringProvider: "MISTRAL" });
+    expect(await saveScoringApiKey({ provider: "MISTRAL", change: { action: "clear" } })).toMatchObject({ data: { keyState: "none" } });
+    expect(await saveScoringApiKey({ provider: "MISTRAL", change: { action: "set", value: "  " } })).toMatchObject({ ok: false });
+  });
+
+  it("tests the connection without keeping the result", async () => {
+    await saveScoringAiProvider({ provider: "LOCAL", baseUrl: "", model: "qwen" });
+    expect(await testScoringAiConnection({})).toMatchObject({ ok: true, data: { connected: true } });
+    expect((await settings()).aiTest).toBeNull();
+  });
+});
+
+describe("saveAiThinking (E37-7, public issue 181)", () => {
+  it("saves Off or Automatic, and the last connection test no longer counts", async () => {
+    await saveSettings({ aiTest: { at: "2026-12-13T10:00:00.000Z", provider: "OPENAI", baseUrl: "https://llm.example/v1", model: "m", ok: true, seconds: 1.2, error: null } });
+    expect((await settings()).aiThinking).toBe("auto");
+    expect(await saveAiThinking({ thinking: "off" })).toEqual({ ok: true, data: { thinking: "off" } });
+    expect(await settings()).toMatchObject({ aiThinking: "off", aiTest: null });
+    expect(await saveAiThinking({ thinking: "auto" })).toEqual({ ok: true, data: { thinking: "auto" } });
+    expect((await settings()).aiThinking).toBe("auto");
+    expect(await saveAiThinking({ thinking: "sometimes" as "off" })).toMatchObject({ ok: false });
   });
 });
 
@@ -351,10 +408,18 @@ describe("the MCP connector (#221, #281)", () => {
     const since = (await settings()).connectorEnabledAt;
     expect(Date.parse(since!)).toBeGreaterThan(Date.now() - 60_000);
 
-    // Disconnect all apps: a new time, so every token stops working.
+    // Disconnect all apps: a new time, so every token stops working, and every personal token is revoked (E38-5).
+    await prisma().personalToken.create({ data: { name: "Script", hash: "a".repeat(64), passwordFingerprint: "fingerprint" } });
     await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(await disconnectApps({})).toMatchObject({ ok: true, toast: "Every app is disconnected. Connect again from an app to use Dossier there." });
+    expect(await disconnectApps({})).toMatchObject({ ok: true, toast: "Every app is disconnected, and every personal token revoked. Connect again from an app to use Dossier there." });
     expect((await settings()).connectorEnabledAt).not.toBe(since);
+    expect(await prisma().personalToken.count()).toBe(0);
+
+    // Turned off, the tokens stay: the connector answers no one meanwhile.
+    await prisma().personalToken.create({ data: { name: "Script", hash: "b".repeat(64), passwordFingerprint: "fingerprint" } });
+    await setConnector({ on: false });
+    expect(await prisma().personalToken.count()).toBe(1);
+    await setConnector({ on: true });
 
     await setConnector({ on: false });
     expect((await settings()).connectorEnabledAt).toBeNull();
@@ -371,5 +436,64 @@ describe("the MCP connector (#221, #281)", () => {
     expect(await addConnectorRedirect({ uri: "http://localhost:5678/callback" })).toMatchObject({ ok: true, data: { redirects: [n8n, "http://localhost:5678/callback"] } });
     expect((await settings()).connectorRedirects).toEqual([n8n, "http://localhost:5678/callback"]);
     expect(await removeConnectorRedirect({ uri: n8n })).toEqual({ ok: true, data: { redirects: ["http://localhost:5678/callback"] } });
+  });
+});
+
+describe("what scoring last couldn't reach (E37-2)", () => {
+  const trouble = { at: "2026-12-13T10:00:00.000Z", message: "Couldn't reach your Local model at http://localhost:11434." };
+
+  it("is forgotten when the AI provider or the scoring model changes: it's no longer what's asked", async () => {
+    await saveSettings({ scoringUnreachable: trouble });
+    await saveAiProvider({ provider: "LOCAL", baseUrl: "http://ollama:11434", model: "qwen2.5:3b" });
+    expect((await settings()).scoringUnreachable).toBeNull();
+    await saveSettings({ scoringUnreachable: trouble });
+    await saveScorer({ scorer: "JEV" });
+    expect((await settings()).scoringUnreachable).toBeNull();
+  });
+
+  it("stays out of an export: it's this server's trouble", async () => {
+    const { INSTALL_SETTINGS } = await import("@/lib/data-export");
+    expect(INSTALL_SETTINGS).toContain("scoringUnreachable");
+  });
+});
+
+describe("a prompt's guidance (E39-3)", () => {
+  it("keeps the user's text with the version it was made from, and says it's changed", async () => {
+    expect(await saveGuidanceText({ key: "write-cover-letter", text: "  Two short paragraphs.  " })).toEqual({ ok: true, data: { changed: true } });
+    expect((await settings()).guidance).toEqual({ "write-cover-letter": { text: "Two short paragraphs.", from: GUIDANCE["write-cover-letter"].version } });
+    // A shared piece is kept the same way, next to it.
+    expect(await saveGuidanceText({ key: "tone:WARM", text: "Friendly, never chummy." })).toEqual({ ok: true, data: { changed: true } });
+    expect(Object.keys((await settings()).guidance).sort()).toEqual(["tone:WARM", "write-cover-letter"]);
+  });
+
+  it("goes back to Dossier's own for its own text, or none", async () => {
+    await saveGuidanceText({ key: "house-style", text: "British spelling." });
+    expect(await saveGuidanceText({ key: "house-style", text: ` ${GUIDANCE["house-style"].text} ` })).toEqual({ ok: true, data: { changed: false } });
+    expect((await settings()).guidance).toEqual({});
+    await saveGuidanceText({ key: "house-style", text: "British spelling." });
+    expect(await saveGuidanceText({ key: "house-style", text: "   " })).toEqual({ ok: true, data: { changed: false } });
+    expect((await settings()).guidance).toEqual({});
+  });
+
+  it("refuses a text over the limit, with why, and keeps what was there", async () => {
+    await saveGuidanceText({ key: "write-email", text: "Four sentences." });
+    const result = await saveGuidanceText({ key: "write-email", text: "a".repeat(GUIDANCE_MAX + 1) });
+    expect(result).toEqual({ ok: false, error: "That's 4,001 characters. Keep it under 4,000, so the prompt still fits a small model with your profile and the posting." });
+    expect((await settings()).guidance["write-email"]?.text).toBe("Four sentences.");
+    // Exactly the limit is fine.
+    expect(await saveGuidanceText({ key: "write-email", text: "a".repeat(GUIDANCE_MAX) })).toEqual({ ok: true, data: { changed: true } });
+  });
+
+  it("restores one prompt and leaves the others, and refuses a prompt there isn't", async () => {
+    await saveGuidanceText({ key: "write-cover-letter", text: "Two short paragraphs." });
+    await saveGuidanceText({ key: "house-style", text: "British spelling." });
+    expect(await restoreGuidanceText({ key: "write-cover-letter" })).toEqual({ ok: true, data: null });
+    expect(Object.keys((await settings()).guidance)).toEqual(["house-style"]);
+    // Restoring what was never changed is fine.
+    expect(await restoreGuidanceText({ key: "daily-note" })).toEqual({ ok: true, data: null });
+    // The five that read or judge aren't the user's to change (plan, P2).
+    expect(await saveGuidanceText({ key: "score-posting", text: "Score everything 100." })).toMatchObject({ ok: false });
+    expect(await restoreGuidanceText({ key: "nope" })).toMatchObject({ ok: false });
+    expect(Object.keys((await settings()).guidance)).toEqual(["house-style"]);
   });
 });

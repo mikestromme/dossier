@@ -8,24 +8,27 @@ import type { ProfileData } from "@/lib/profile";
 import { TONES } from "@/lib/tones";
 import { bulletLines, isBulletUnit } from "@/lib/unit-text";
 
-import { guardSources, guardUnits } from "../fact-guard";
+import { guardSources, guardUnits, ownText } from "../fact-guard";
 
 import {
   applicationFacts,
   candidateFacts,
-  COVER_LETTER_APPROACH,
-  CREATIVITY,
+  creativityRule,
+  guidance,
+  houseStyle,
   jobForPrompt,
   languageRule,
-  NO_EM_DASHES,
+  letterApproach,
   profileForPrompt,
   system,
+  toneRule,
   truthfulness,
   UNTRUSTED_POSTING,
   type Task,
+  writtenWith,
 } from "./prompt-parts";
 
-const REGENERATE_UNIT_VERSION = "regenerate-unit@6";
+const REGENERATE_UNIT_VERSION = "regenerate-unit@7";
 
 /** What the letter's frame parts are, for the model (E8-11). */
 const FRAME_PARTS: Record<string, string> = {
@@ -38,7 +41,7 @@ const FRAME_PARTS: Record<string, string> = {
 /** What the email's parts are, for the model. */
 const EMAIL_PARTS: Record<string, string> = {
   subject: "It's the email's subject line: the role and the candidate's name, or the reference or subject line the posting asks for. One line.",
-  body: "It's the email's whole message, sent with the resume and cover letter attached: the greeting (to the contact person the posting names, else the hiring team), two or three short paragraphs (about 80–150 words together) on the role the candidate is applying for, what makes them a strong fit and that the resume and cover letter are attached, then the sign-off and the candidate's name. A blank line between paragraphs. It doesn't repeat the cover letter.",
+  body: "It's the email's whole message, sent with the resume and cover letter attached: the greeting (to the contact person the posting names, else the hiring team), its paragraphs, then the sign-off and the candidate's name. A blank line between paragraphs.",
 };
 
 /** What each document is called in the prompt. */
@@ -49,6 +52,14 @@ const DOCUMENT_NAMES: Record<DocumentKind, string> = {
 };
 
 const answerSchema = z.object({ text: z.string() });
+
+/** The first line of the format: what's asked for. */
+const regenerateFormat = (what: string) => `You write a new version of one part of a candidate's ${what} for one job, as JSON with the new text.`;
+/** The format as the Settings screen shows it, for any document. */
+export const REGENERATE_UNIT_FORMAT = `${regenerateFormat("resume, cover letter or application email")}
+
+- A role or a project: its bullets one per line, without bullet characters.
+- The letter's greeting, its address block, the email's subject line or its whole message: that part, as a letter or an email has it.`;
 
 export type RegenerateInput = {
   kind: DocumentKind;
@@ -71,29 +82,27 @@ export const regenerateUnit: Task<RegenerateInput, Unit> = async (provider, inpu
   const bullets = isBulletUnit(unit.id);
   const isProject = unit.id.startsWith("project:");
   const what = DOCUMENT_NAMES[kind];
+  const instructions = system(
+    // The format (E39-1): what's asked for, and what kind of part it is.
+    regenerateFormat(what),
+    bullets && `It's a ${isProject ? "project" : "role"}: answer its bullets one per line, without bullet characters.`,
+    kind === DocumentKind.COVER_LETTER && FRAME_PARTS[unit.id],
+    kind === DocumentKind.EMAIL && EMAIL_PARTS[unit.id],
+    // How to write it: the prompt's guidance, with what a letter is for where it's one of a letter's paragraphs
+    // (its greeting and address block aren't where its argument goes), and the tone outside a resume.
+    guidance("regenerate-unit", options),
+    kind === DocumentKind.COVER_LETTER && !isFrameUnit(unit.id) && letterApproach(options),
+    kind !== DocumentKind.RESUME && toneRule(tone, options),
+    truthfulness(options.strict),
+    candidateFacts(profile, facts),
+    creativityRule(options),
+    languageRule(options.language),
+    UNTRUSTED_POSTING,
+    houseStyle(options),
+  );
   const answer = await provider.complete({
     task: "regenerate-unit",
-    system: system(
-      `You write a new version of one part of a candidate's ${what} for one job, as JSON with the new text.`,
-      `Keep its purpose and about its length, but phrase it differently from the current version, and don't repeat what other parts already say.${
-        bullets
-          ? isProject
-            ? " It's a project: answer 1–3 bullets, one per line, each starting with a verb, without bullet characters."
-            : " It's a role: answer 2–5 bullets, one per line, each starting with a verb, without bullet characters."
-          : ""
-      }`,
-      // The letter's greeting and address block aren't where its argument goes.
-      kind === DocumentKind.COVER_LETTER && !isFrameUnit(unit.id) && COVER_LETTER_APPROACH,
-      kind !== DocumentKind.RESUME && `Tone: ${TONES[tone].label}. ${TONES[tone].description}`,
-      kind === DocumentKind.COVER_LETTER && FRAME_PARTS[unit.id],
-      kind === DocumentKind.EMAIL && EMAIL_PARTS[unit.id],
-      truthfulness(options.strict),
-      candidateFacts(profile, facts),
-      CREATIVITY[options.creativity],
-      languageRule(options.language),
-      UNTRUSTED_POSTING,
-      NO_EM_DASHES,
-    ),
+    system: instructions,
     messages: [
       {
         role: "user",
@@ -122,8 +131,9 @@ export const regenerateUnit: Task<RegenerateInput, Unit> = async (provider, inpu
     data:
       options.strict && !isFrameUnit(unit.id)
         ? // The email's greeting names its recipient, from the posting or typed in by the user.
-          guardUnits([updated], guardSources(profile, extracted, kind === DocumentKind.EMAIL ? [posting, emailParts(document).to].join("\n") : posting, facts))[0]
+          // And what the document says already, the part's own text included: on a part added by hand, that's all its facts (E36-12).
+          guardUnits([updated], guardSources(profile, extracted, [posting, ownText(document), ...(kind === DocumentKind.EMAIL ? [emailParts(document).to] : [])].join("\n"), facts))[0]
         : { ...updated, unverified: undefined },
-    promptVersion: REGENERATE_UNIT_VERSION,
+    promptVersion: writtenWith(REGENERATE_UNIT_VERSION, instructions, options),
   };
 };

@@ -192,6 +192,12 @@ describe("rowAction (E29-2, E29-4)", () => {
   it("names the next thing to do, shorter on a card, with a waiting reply first", () => {
     expect(rowAction({ ...base, status: "DRAFT" }, "card")).toEqual({ label: "Send", tab: "email" });
     expect(rowAction({ ...base, status: "DRAFT", docs: { resume: false, letter: false } }, "list")).toEqual({ label: "Finish draft", tab: "resume" });
+    // Only tracked (E40-1): what's next is to send it, never to write documents.
+    for (const place of ["card", "list", "header"] as const) {
+      expect(rowAction({ ...base, status: "DRAFT", docs: { resume: false, letter: false }, tracked: true }, place)).toEqual({ label: "Mark as sent", tab: "resume", start: "mark-sent" });
+    }
+    // Once sent it's like any other.
+    expect(rowAction({ ...base, status: "SENT", docs: { resume: false, letter: false }, tracked: true, flag: { kind: "quiet" } }, "card")).toEqual({ label: "Follow up", tab: "email", start: "follow-up" });
     expect(rowAction({ ...base, status: "SENT" }, "card")).toBeNull();
     expect(rowAction({ ...base, status: "SENT", flag: { kind: "quiet" } }, "card")).toEqual({ label: "Follow up", tab: "email", start: "follow-up" });
     expect(rowAction({ ...base, status: "SCREENING", waiting: 1 }, "card")).toEqual({ label: "Answer", tab: "conversation" });

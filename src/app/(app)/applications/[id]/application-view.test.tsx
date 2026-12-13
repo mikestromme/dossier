@@ -16,6 +16,10 @@ import {
   markKnownGap,
   addNote,
   deleteNote,
+  addLetterParagraph,
+  editResumeHeader,
+  editEntryDetails,
+  moveUnit,
   leaveOutUnit,
   putBackTrimmed,
   restoreNote,
@@ -41,6 +45,7 @@ import {
   updateNote,
 } from "./actions";
 import { ApplicationView, letterPlaces, type ApplicationViewProps } from "./application-view";
+import { addEntryFromProfile, addPartToProfile, addResumeEntry, addResumeSection } from "./part-actions";
 
 vi.mock("./actions", () => ({
   setApplicationTheme: vi.fn(async () => ({ ok: true, data: null })),
@@ -76,6 +81,16 @@ vi.mock("./actions", () => ({
   startCheckingRequirements: vi.fn(async () => ({ ok: true, data: "check-1" })),
   undoEmailRewrite: vi.fn(async () => ({ ok: true, data: null })),
   stopWritingApplication: vi.fn(async () => ({ ok: true, data: null })),
+  editResumeHeader: vi.fn(async (): Promise<unknown> => ({ ok: true, data: { undo: "v-before" } })),
+  editEntryDetails: vi.fn(async (): Promise<unknown> => ({ ok: true, data: { undo: "v-before" } })),
+  moveUnit: vi.fn(async (): Promise<unknown> => ({ ok: true, data: { followed: null } })),
+  addLetterParagraph: vi.fn(async (): Promise<unknown> => ({ ok: true, data: { unitId: "paragraph:new", label: "Paragraph" } })),
+}));
+vi.mock("./part-actions", () => ({
+  addResumeEntry: vi.fn(async (): Promise<unknown> => ({ ok: true, data: { unitId: "experience:new", label: "Design Guild role", inline: false } })),
+  addResumeSection: vi.fn(async (): Promise<unknown> => ({ ok: true, data: { section: "custom:new", unitId: "custom-line:new" } })),
+  addEntryFromProfile: vi.fn(async (): Promise<unknown> => ({ ok: true, data: null })),
+  addPartToProfile: vi.fn(async (): Promise<unknown> => ({ ok: true, data: null })),
 }));
 vi.mock("@/lib/copy-text", () => ({ copyText: vi.fn(async () => true) }));
 vi.mock("@/lib/jobs/actions", () => ({ retry: vi.fn(async () => ({ ok: true, data: null })) }));
@@ -133,9 +148,12 @@ const props: ApplicationViewProps = {
   themes: [...BUILT_IN_THEMES, { ...theme("modern"), id: "mine", name: "Mine", builtIn: false }],
   sections: DEFAULT_SECTION_LAYOUT,
   ownSections: false,
-  sent: false,
+  ownCopy: null,
   canUpdate: false,
+  editedParts: [],
   baseSections: [],
+  fromProfile: [],
+  ownParts: [],
   baseThemeId: "modern",
   email: null,
   writingEmail: null,
@@ -144,6 +162,7 @@ const props: ApplicationViewProps = {
   paper: "A4",
   dateFormat: "DAY_MONTH_YEAR",
   includeReferences: false,
+  entrySkills: true,
   letterDate: new Date(Date.UTC(2026, 8, 28)),
   initialTab: "resume",
   aiReady: true,
@@ -164,6 +183,13 @@ beforeEach(() => {
   vi.mocked(goBackTo).mockClear();
   vi.mocked(startWritingEmail).mockClear();
   vi.mocked(undoEmailRewrite).mockClear();
+  vi.mocked(editResumeHeader).mockClear();
+  vi.mocked(editEntryDetails).mockClear();
+  vi.mocked(moveUnit).mockClear();
+  vi.mocked(addLetterParagraph).mockClear();
+  vi.mocked(leaveOutUnit).mockClear();
+  vi.mocked(putBackTrimmed).mockClear();
+  for (const mock of [addResumeEntry, addResumeSection, addEntryFromProfile, addPartToProfile]) vi.mocked(mock).mockClear();
   vi.mocked(toast).mockClear();
   router.refresh.mockClear();
   router.push.mockClear();
@@ -179,6 +205,34 @@ describe("the document tabs (E8-2)", () => {
     expect(screen.getByRole("tab", { name: "Resume" })).toHaveAttribute("aria-selected", "true");
     rerender(<ApplicationView {...props} email={[{ id: "body", label: "Body", text: "Hello" }]} />);
     expect(screen.getByRole("tab", { name: "Email, ready" })).toBeInTheDocument();
+  });
+
+  it("offers no button that can't work without an AI provider (E40-3)", async () => {
+    const user = userEvent.setup();
+    const bare = { ...props, aiReady: false, resume: null, letter: null, email: null };
+    // In Interview: Prepare's checklist is the AI's, so the header doesn't offer it, and the panel's is disabled.
+    const { unmount } = render(<ApplicationView {...bare} application={{ ...props.application, status: "INTERVIEW", tracked: true }} />);
+    // Every Prepare left is the panel's, and it's disabled: none can be clicked to no effect.
+    const prepares = screen.queryAllByRole("button", { name: "Prepare" });
+    expect(prepares.length).toBeLessThanOrEqual(1);
+    for (const button of prepares) expect(button).toHaveAttribute("aria-disabled", "true");
+    // The composer says it needs a provider, and Send stays off whatever's typed.
+    await user.type(screen.getByRole("textbox", { name: /^Ask/ }), "Is this a good fit?");
+    expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute("aria-disabled", "true");
+    // No requirements to check without one.
+    expect(screen.queryByRole("button", { name: "Check now" })).not.toBeInTheDocument();
+    unmount();
+    // In Offer: its replies are drafted by the AI, so they're disabled.
+    render(<ApplicationView {...bare} application={{ ...props.application, status: "OFFER", tracked: true }} />);
+    for (const name of ["Draft an acceptance", "Ask for more", "Decline politely"]) expect(screen.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("offers Mark as sent as the next step of a draft that's only tracked, never a document to write (E40-1)", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} resume={null} letter={null} application={{ ...props.application, status: "DRAFT", tracked: true }} />);
+    expect(screen.queryByRole("button", { name: "Finish draft" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Mark as sent" }));
+    expect(screen.getByRole("menuitem", { name: "Just mark it as sent" })).toBeInTheDocument();
   });
 
   it("offers the one next step for its status, which opens its tab (E30-2)", async () => {
@@ -271,7 +325,7 @@ describe("the document tabs (E8-2)", () => {
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitemradio", { name: "Editorial" })).toHaveAttribute("aria-checked", "true");
     expect(within(menu).getByRole("menuitemradio", { name: "Modern base theme" })).toBeInTheDocument();
-    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent).slice(-2)).toEqual(["Atlas", "Mine"]);
+    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.textContent).slice(-2)).toEqual(["Sorbet", "Mine"]);
     expect(within(menu).getByRole("separator")).toBeInTheDocument();
 
     // Shown in the new theme while it's saved: Modern has a sidebar, so its layout switch appears.
@@ -373,8 +427,8 @@ describe("editing a unit (E8-3)", () => {
     expect(frame).toHaveAttribute("tabindex", "0");
     expect(frame).toHaveAttribute("data-unit", "summary");
     expect(within(frame).getByRole("button", { name: "Edit" })).toBeInTheDocument();
-    // Printed parts that aren't units, like the header, have none.
-    expect(screen.getAllByRole("group")).toHaveLength(demoResumeUnits().length);
+    // Every unit, and the header (E36-5).
+    expect(screen.getAllByRole("group")).toHaveLength(demoResumeUnits().length + 1);
   });
 
   it("leaves a part of the resume out, with Undo on the toast (#217)", async () => {
@@ -383,29 +437,95 @@ describe("editing a unit (E8-3)", () => {
     const frame = screen.getByRole("group", { name: "Summary" });
     expect(within(frame).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Regenerate", "Ask AI", "Leave out"]);
     await user.click(within(frame).getByRole("button", { name: "Leave out" }));
-    expect(leaveOutUnit).toHaveBeenCalledWith({ id: "app-1", unitId: "summary" });
+    expect(leaveOutUnit).toHaveBeenCalledWith({ id: "app-1", unitId: "summary", document: "RESUME" });
     expect(toast).toHaveBeenLastCalledWith("Left out: Summary.", { action: expect.objectContaining({ label: "Undo" }) });
     await act(async () => vi.mocked(toast).mock.lastCall?.[1]?.action?.onClick());
-    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 2 });
+    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 2, document: "RESUME" });
     expect(toast).toHaveBeenLastCalledWith("Put back.");
   });
 
-  it("keeps a publication as written: Edit and Leave out, no Regenerate or Ask AI (#218)", () => {
+  it("keeps a publication as written: Edit, its details and Leave out, no Regenerate or Ask AI (#218)", () => {
     render(<ApplicationView {...props} />);
     const publication = screen.getByRole("group", { name: /^Publication “Doe, J\./ });
-    expect(within(publication).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Leave out"]);
+    expect(within(publication).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Details", "Leave out"]);
     expect(within(publication).getByText("Doe, J.").tagName).toBe("STRONG");
   });
 
-  it("keeps a certification as written: Edit and Leave out, no Regenerate or Ask AI (#293)", () => {
+  it("keeps a certification as written: Edit, its details and Leave out, no Regenerate or Ask AI (#293)", () => {
     render(<ApplicationView {...props} />);
     const certification = screen.getByRole("group", { name: /^Certification “Certified Accessibility Specialist”/ });
-    expect(within(certification).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Leave out"]);
+    expect(within(certification).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Details", "Leave out"]);
   });
 
-  it("leaves nothing out of the cover letter", () => {
+  it("leaves out any part of the cover letter, the date and the greeting included (E36-8)", async () => {
+    const user = userEvent.setup();
     render(<ApplicationView {...props} initialTab="letter" />);
-    expect(screen.queryByRole("button", { name: "Leave out" })).not.toBeInTheDocument();
+    for (const name of ["Sender", "Date", "Recipient", "Greeting", "Signature"]) expect(within(screen.getByRole("group", { name })).getByRole("button", { name: "Leave out" })).toBeInTheDocument();
+    // This letter shows its date without storing it: it's left out with the text it shows.
+    const date = screen.getByRole("group", { name: "Date" });
+    await user.click(within(date).getByRole("button", { name: "Leave out" }));
+    expect(leaveOutUnit).toHaveBeenCalledWith({ id: "app-1", unitId: "date", document: "COVER_LETTER", shown: date.querySelector('[class*="content"]')?.textContent });
+    expect(toast).toHaveBeenLastCalledWith("Left out: Date.", { action: expect.objectContaining({ label: "Undo" }) });
+    await act(async () => vi.mocked(toast).mock.lastCall?.[1]?.action?.onClick());
+    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 2, document: "COVER_LETTER" });
+
+    // A paragraph is stored, so there's nothing to send along.
+    const [opening] = demoLetterUnits();
+    await user.click(within(screen.getByRole("group", { name: opening.label })).getByRole("button", { name: "Leave out" }));
+    expect(leaveOutUnit).toHaveBeenLastCalledWith({ id: "app-1", unitId: opening.id, document: "COVER_LETTER" });
+  });
+
+  it("doesn't draw what was left out of the letter, and lists it with Put back (E36-8)", async () => {
+    const user = userEvent.setup();
+    const [opening, ...rest] = demoLetterUnits();
+    const trimmed = [
+      { kind: "unit" as const, unit: { id: "date", label: "Date", text: "28 September 2026" }, index: 0, byHand: true as const },
+      { kind: "unit" as const, unit: opening, index: 0, byHand: true as const },
+    ];
+    render(<ApplicationView {...props} initialTab="letter" letter={{ units: rest, theme: theme("editorial"), trimmed }} />);
+    expect(screen.queryByRole("group", { name: "Date" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: opening.label })).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Greeting" })).toBeInTheDocument();
+    const note = within(screen.getByRole("note"));
+    expect(note.getByText("Left out of this letter:")).toBeInTheDocument();
+    await user.click(note.getByRole("button", { name: "Put back the Date" }));
+    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 0, document: "COVER_LETTER" });
+  });
+
+  it("adds a paragraph below the greeting or another paragraph, as typed or written by the AI (E36-8)", async () => {
+    const user = userEvent.setup();
+    const [opening] = demoLetterUnits();
+    render(<ApplicationView {...props} initialTab="letter" />);
+    // Only where a paragraph can go.
+    expect(within(screen.getByRole("group", { name: "Date" })).queryByRole("button", { name: "Add below" })).not.toBeInTheDocument();
+    await user.click(within(screen.getByRole("group", { name: "Greeting" })).getByRole("button", { name: "Add below" }));
+    const form = screen.getByRole("form", { name: "A new paragraph" });
+    expect(within(form).getByRole("button", { name: "Add" })).toBeDisabled();
+    await user.type(within(form).getByLabelText("Paragraph"), "I've used Ledgerly since 2022.");
+    await user.click(within(form).getByRole("button", { name: "Add" }));
+    expect(addLetterParagraph).toHaveBeenCalledWith({ id: "app-1", after: "greeting", text: "I've used Ledgerly since 2022." });
+    await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
+    expect(startRegenerating).not.toHaveBeenCalled();
+
+    await user.click(within(screen.getByRole("group", { name: opening.label })).getByRole("button", { name: "Add below" }));
+    await user.type(screen.getByLabelText("Paragraph"), "why I want to move into payments");
+    await user.click(screen.getByRole("button", { name: "Write it" }));
+    expect(addLetterParagraph).toHaveBeenLastCalledWith({ id: "app-1", after: opening.id, text: "why I want to move into payments" });
+    await waitFor(() => expect(startRegenerating).toHaveBeenCalledWith({ id: "app-1", document: "COVER_LETTER", unitId: "paragraph:new" }));
+  });
+
+  it("moves a paragraph among the paragraphs with the arrows, and has a handle to drag it by (E36-8)", async () => {
+    const user = userEvent.setup();
+    const [opening, , third] = demoLetterUnits();
+    render(<ApplicationView {...props} initialTab="letter" />);
+    const first = screen.getByRole("group", { name: opening.label });
+    expect(within(first).getByTitle("Drag to move")).toBeInTheDocument();
+    expect(within(first).getByRole("button", { name: `Move “${opening.label}” up` })).toHaveAttribute("aria-disabled", "true");
+    await user.click(within(first).getByRole("button", { name: `Move “${opening.label}” down` }));
+    expect(moveUnit).toHaveBeenLastCalledWith({ id: "app-1", document: "COVER_LETTER", unitId: opening.id, before: third?.id ?? null });
+    expect(screen.getByText(`“${opening.label}” moved to position 2 of ${demoLetterUnits().length}.`)).toBeInTheDocument();
+    // The greeting and the rest of the frame stay where a letter has them.
+    expect(within(screen.getByRole("group", { name: "Greeting" })).queryByRole("button", { name: /^Move/ })).not.toBeInTheDocument();
   });
 
   it("swaps in a text box and saves what was written", async () => {
@@ -492,6 +612,298 @@ describe("editing a unit (E8-3)", () => {
     const marker = screen.getByRole("button", { name: "Check this: “40%”, “2019”" });
     await user.click(marker);
     expect(screen.getByText(/I couldn't find “40%”, “2019” in your profile or the posting/)).toBeInTheDocument();
+  });
+});
+
+describe("the header and an entry's title line (E36-5)", () => {
+  it("edits the name, the headline and the contact details from the header, for this resume alone", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    const header = screen.getByRole("group", { name: "Name and headline" });
+    expect(header.tagName).toBe("HEADER");
+    expect(header).toHaveAttribute("tabindex", "0");
+    await user.click(within(header).getByRole("button", { name: "Edit" }));
+
+    const form = screen.getByRole("form", { name: "Name and contact details" });
+    expect(within(form).getByText("For this resume only. Your profile stays as it is.")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Name")).toHaveValue("Jane Doe");
+    expect(within(form).getByLabelText("Link 2: address")).toHaveValue("linkedin.com/in/janedoe-example");
+    await user.clear(within(form).getByLabelText("Name"));
+    await user.type(within(form).getByLabelText("Name"), "Jane A. Doe");
+    await user.clear(within(form).getByLabelText("City"));
+    await user.type(within(form).getByLabelText("City"), "Utrecht{Enter}");
+
+    expect(editResumeHeader).toHaveBeenCalledWith(expect.objectContaining({ id: "app-1", name: "Jane A. Doe", city: "Utrecht", email: props.profile.basics.email, links: props.profile.basics.links }));
+    await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
+    expect(toast).toHaveBeenLastCalledWith("Changed on this resume. Your profile stays as it is.", { action: expect.objectContaining({ label: "Undo" }) });
+    await act(async () => vi.mocked(toast).mock.lastCall?.[1]?.action?.onClick());
+    // Undo goes back to the version before the change (E36-9).
+    expect(goBackTo).toHaveBeenCalledWith({ id: "app-1", versionIds: ["v-before"] });
+    expect(toast).toHaveBeenLastCalledWith("Undone. It's in the history if you want it back.");
+  });
+
+  it("edits a role's title, employer and dates from its toolbar, and leaves its text alone", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    const role = screen.getByRole("group", { name: "Northwind Logistics role" });
+    expect(within(role).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Details", "Regenerate", "Ask AI", "Leave out", "↑", "↓"]);
+    await user.click(within(role).getByRole("button", { name: "Details" }));
+
+    const form = screen.getByRole("form", { name: "Northwind Logistics role" });
+    expect(within(form).getByLabelText("Role")).toHaveValue("Senior Product Designer");
+    // Still there, so there's no end to type.
+    expect(within(form).getByRole("checkbox", { name: "Still there" })).toBeChecked();
+    expect(within(form).getByLabelText("Ended year")).toBeDisabled();
+    await user.clear(within(form).getByLabelText("Role"));
+    await user.type(within(form).getByLabelText("Role"), "Lead Product Designer");
+    await user.click(within(form).getByRole("checkbox", { name: "Still there" }));
+    await user.selectOptions(within(form).getByLabelText("Ended month"), "June");
+    await user.type(within(form).getByLabelText("Ended year"), "2026");
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+
+    const [role1] = props.profile.experience;
+    expect(editEntryDetails).toHaveBeenCalledWith({
+      id: "app-1",
+      unitId: `experience:${role1.id}`,
+      line: { kind: "experience", role: "Lead Product Designer", company: role1.company, descriptor: role1.descriptor, startYear: role1.startYear, startMonth: role1.startMonth, endYear: 2026, endMonth: 6, current: false },
+      // Its skills as they are: all of them, in the profile's order.
+      skills: role1.skillIds,
+    });
+    expect(saveUnit).not.toHaveBeenCalled();
+  });
+
+  it("closes without saving on Cancel and on Escape", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(within(screen.getByRole("group", { name: "Name and headline" })).getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    await user.click(within(screen.getByRole("group", { name: "Name and headline" })).getByRole("button", { name: "Edit" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("form")).not.toBeInTheDocument();
+    expect(editResumeHeader).not.toHaveBeenCalled();
+  });
+
+  it("keeps the form open with what was typed when saving fails", async () => {
+    vi.mocked(editResumeHeader).mockResolvedValueOnce({ ok: false, error: "That application no longer exists." });
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(within(screen.getByRole("group", { name: "Name and headline" })).getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByLabelText("Headline"), " and researcher{Enter}");
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith("That application no longer exists."));
+    expect(screen.getByLabelText("Headline")).toHaveValue(`${props.profile.basics.headline} and researcher`);
+  });
+
+  it("has no title line on a part that's all text, and none on the cover letter", () => {
+    const { unmount } = render(<ApplicationView {...props} />);
+    expect(within(screen.getByRole("group", { name: "Summary" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["Edit", "Regenerate", "Ask AI", "Leave out"]);
+    unmount();
+    render(<ApplicationView {...props} initialTab="letter" />);
+    expect(screen.queryByRole("button", { name: "Details" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Name and headline" })).not.toBeInTheDocument();
+  });
+
+  it("puts Edit on a sidebar's Contact block too, for the same details", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} application={{ ...props.application, followThemeLayout: true }} resume={{ units: demoResumeUnits(), theme: theme("modern") }} />);
+    const contact = screen.getByRole("group", { name: "Contact details" });
+    await user.click(within(contact).getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("form", { name: "Name and contact details" })).toBeInTheDocument();
+  });
+});
+
+describe("an entry's skills and its place in its section (E36-6)", () => {
+  const [first, second, third] = props.profile.experience;
+  const skillName = (id: string) => props.profile.skills.find((skill) => skill.id === id)!.name;
+
+  it("chooses which skills a role's line shows, and in which order, from its Details", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(within(screen.getByRole("group", { name: "Northwind Logistics role" })).getByRole("button", { name: "Details" }));
+    const skills = within(screen.getByRole("group", { name: "Skills on its line" }));
+    const [a, b, c, d] = first.skillIds;
+    expect(skills.getAllByRole("checkbox").map((box) => [box.closest("label")?.textContent, (box as HTMLInputElement).checked])).toEqual(first.skillIds.map((id) => [skillName(id), true]));
+
+    // Without the second, and the last one first.
+    await user.click(skills.getByRole("checkbox", { name: skillName(b) }));
+    for (let moves = 0; moves < 3; moves++) await user.click(skills.getByRole("button", { name: `Move “${skillName(d)}” up` }));
+    expect(skills.getByRole("button", { name: `Move “${skillName(d)}” up` })).toHaveAttribute("aria-disabled", "true");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(editEntryDetails).toHaveBeenCalledWith(expect.objectContaining({ id: "app-1", unitId: `experience:${first.id}`, skills: [d, a, c] }));
+  });
+
+  it("starts from what the resume shows now: its choice first, then the rest unticked", async () => {
+    const user = userEvent.setup();
+    const [a, b, c, d] = first.skillIds;
+    render(<ApplicationView {...props} sections={{ ...props.sections, skillsOf: { [`experience:${first.id}`]: [c, a] } }} />);
+    const role = screen.getByRole("group", { name: "Northwind Logistics role" });
+    expect(role).toHaveTextContent(`Skills · ${skillName(c)}, ${skillName(a)}`);
+    await user.click(within(role).getByRole("button", { name: "Details" }));
+    const boxes = within(screen.getByRole("group", { name: "Skills on its line" })).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.map((box) => [box.closest("label")?.textContent, box.checked])).toEqual([[skillName(c), true], [skillName(a), true], [skillName(b), false], [skillName(d), false]]);
+  });
+
+  it("has no skills to choose where the resume doesn't show them, or the entry has none", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<ApplicationView {...props} entrySkills={false} />);
+    await user.click(within(screen.getByRole("group", { name: "Northwind Logistics role" })).getByRole("button", { name: "Details" }));
+    expect(screen.queryByRole("group", { name: "Skills on its line" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(editEntryDetails).toHaveBeenCalledWith(expect.objectContaining({ skills: undefined }));
+    unmount();
+
+    render(<ApplicationView {...props} />);
+    await user.click(within(screen.getByRole("group", { name: /^MSc Design/ })).getByRole("button", { name: "Details" }));
+    expect(screen.queryByRole("group", { name: "Skills on its line" })).not.toBeInTheDocument();
+  });
+
+  it("moves a role up and down among the roles with the arrows, shown at once", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    const roles = () => [...screen.getByRole("article", { name: "Resume" }).querySelectorAll('[data-unit^="experience:"]')].map((role) => role.getAttribute("data-unit"));
+    expect(roles()).toEqual([first, second, third].map((role) => `experience:${role.id}`));
+    const top = screen.getByRole("group", { name: "Northwind Logistics role" });
+    // At the top there's no further up; the arrow stays focusable.
+    expect(within(top).getByRole("button", { name: "Move “Northwind Logistics role” up" })).toHaveAttribute("aria-disabled", "true");
+
+    await user.click(within(top).getByRole("button", { name: "Move “Northwind Logistics role” down" }));
+    expect(moveUnit).toHaveBeenLastCalledWith({ id: "app-1", document: "RESUME", unitId: `experience:${first.id}`, before: `experience:${third.id}` });
+    expect(screen.getByText("“Northwind Logistics role” moved to position 2 of 3.")).toBeInTheDocument();
+
+    await user.click(within(screen.getByRole("group", { name: "Studio Brik role" })).getByRole("button", { name: "Move “Studio Brik role” up" }));
+    expect(moveUnit).toHaveBeenLastCalledWith({ id: "app-1", document: "RESUME", unitId: `experience:${third.id}`, before: `experience:${second.id}` });
+  });
+
+  it("has a handle to drag an entry by, and neither arrows nor handle on a part that's alone in its section", () => {
+    render(<ApplicationView {...props} />);
+    expect(within(screen.getByRole("group", { name: "Northwind Logistics role" })).getByTitle("Drag to move")).toBeInTheDocument();
+    const summary = screen.getByRole("group", { name: "Summary" });
+    expect(within(summary).queryByTitle("Drag to move")).not.toBeInTheDocument();
+    expect(within(summary).queryByRole("button", { name: /^Move/ })).not.toBeInTheDocument();
+  });
+
+  it("says so when a move can't be saved", async () => {
+    vi.mocked(moveUnit).mockResolvedValueOnce({ ok: false, error: "That part of the document no longer exists." });
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(within(screen.getByRole("group", { name: "Northwind Logistics role" })).getByRole("button", { name: "Move “Northwind Logistics role” down" }));
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith("That part of the document no longer exists."));
+  });
+});
+
+describe("adding a part to a resume (E36-7)", () => {
+  const addTo = (name: string) => screen.getByRole("button", { name: `Add to ${name}` });
+
+  it("has Add on each section that takes entries, and none on a section that's one part", () => {
+    render(<ApplicationView {...props} />);
+    for (const name of ["Experience", "Projects", "Education", "Certifications", "Publications"]) expect(addTo(name)).toBeInTheDocument();
+    for (const name of ["Summary", "Profile", "Skills", "Languages"]) expect(screen.queryByRole("button", { name: `Add to ${name}` })).not.toBeInTheDocument();
+  });
+
+  it("adds a role the profile doesn't have, once there's something to show, and offers the profile too", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(addTo("Experience"));
+    const form = screen.getByRole("form", { name: "Add to Experience" });
+    expect(within(form).getByText("Only this resume gets it. You can add it to your profile too, afterwards.")).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Add" })).toBeDisabled();
+    await user.type(within(form).getByLabelText("Role"), "Mentor");
+    await user.type(within(form).getByLabelText("Company or organisation"), "Design Guild");
+    await user.type(within(form).getByLabelText("What you did there"), "Mentored four designers");
+    await user.click(within(form).getByRole("button", { name: "Add" }));
+
+    expect(addResumeEntry).toHaveBeenCalledWith({
+      id: "app-1",
+      section: "experience",
+      line: { kind: "experience", role: "Mentor", company: "Design Guild", descriptor: "", startYear: null, startMonth: null, endYear: null, endMonth: null, current: false },
+      text: "Mentored four designers",
+    });
+    await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
+    expect(startRegenerating).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenLastCalledWith("Added to this resume. Your profile doesn't have it.", { action: expect.objectContaining({ label: "Add to my profile too" }) });
+    await act(async () => vi.mocked(toast).mock.lastCall?.[1]?.action?.onClick());
+    expect(addPartToProfile).toHaveBeenCalledWith({ id: "app-1", unitId: "experience:new" });
+    expect(toast).toHaveBeenLastCalledWith("Added to your profile too.");
+  });
+
+  it("has the AI write a new role from a line of notes with Write it, and only where there's an AI provider", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<ApplicationView {...props} />);
+    await user.click(addTo("Experience"));
+    const write = screen.getByRole("button", { name: "Write it" });
+    // It needs the notes to write from.
+    await user.type(screen.getByLabelText("Role"), "Mentor");
+    expect(write).toBeDisabled();
+    await user.type(screen.getByLabelText("What you did there"), "mentoring juniors at the guild, weekly");
+    await user.click(write);
+    await waitFor(() => expect(startRegenerating).toHaveBeenCalledWith({ id: "app-1", document: "RESUME", unitId: "experience:new" }));
+    expect(addResumeEntry).toHaveBeenCalledWith(expect.objectContaining({ text: "mentoring juniors at the guild, weekly" }));
+    unmount();
+
+    render(<ApplicationView {...props} aiReady={false} />);
+    await user.click(addTo("Experience"));
+    expect(screen.queryByRole("button", { name: "Write it" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a certificate and a publication word for word: no Write it, and the name or citation comes first", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(addTo("Certifications"));
+    expect(screen.queryByRole("button", { name: "Write it" })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Certification"), "Certified Scrum Master");
+    await user.type(screen.getByLabelText("Issued by"), "Scrum Alliance{Enter}");
+    expect(addResumeEntry).toHaveBeenCalledWith(expect.objectContaining({ section: "certifications", text: "Certified Scrum Master", line: expect.objectContaining({ kind: "certification", issuer: "Scrum Alliance" }) }));
+  });
+
+  it("lists what the profile has and this resume doesn't, to add in the profile's own words", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} fromProfile={[{ section: "projects", unitId: "project:p9", label: "Churn predictor project" }, { section: "education", unitId: "education:d9", label: "BA Design" }]} />);
+    await user.click(addTo("Projects"));
+    const form = screen.getByRole("form", { name: "Add to Projects" });
+    expect(within(form).getByText("From your profile")).toBeInTheDocument();
+    expect(within(form).queryByText("BA Design")).not.toBeInTheDocument();
+    await user.click(within(form).getByRole("button", { name: "Add Churn predictor project" }));
+    expect(addEntryFromProfile).toHaveBeenCalledWith({ id: "app-1", unitId: "project:p9" });
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith("Added from your profile."));
+  });
+
+  it("gives the resume a section of its own from the Sections menu, in one of the three formats", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(screen.getByRole("button", { name: /^Sections/ }));
+    expect(screen.getByText("Add something your profile doesn't have")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "A section of its own" }));
+    const form = screen.getByRole("form", { name: "A section of its own" });
+    expect(within(form).getByRole("radio", { name: "Lines" })).toBeChecked();
+    await user.type(within(form).getByLabelText("Section name"), "Interests");
+    await user.click(within(form).getByRole("radio", { name: "Inline" }));
+    await user.type(within(form).getByLabelText("Item"), "Climbing");
+    await user.click(within(form).getByRole("button", { name: "Add section" }));
+    expect(addResumeSection).toHaveBeenCalledWith({ id: "app-1", title: "Interests", format: "INLINE", entry: { line: null, text: "Climbing" } });
+  });
+
+  it("starts a section the resume doesn't have yet from the Sections menu, and goes back to the menu on Cancel", async () => {
+    const user = userEvent.setup();
+    render(<ApplicationView {...props} />);
+    await user.click(screen.getByRole("button", { name: /^Sections/ }));
+    await user.click(screen.getByRole("button", { name: "A volunteering role" }));
+    expect(screen.getByRole("form", { name: "Add to Volunteering" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Sections on this resume")).toBeInTheDocument();
+  });
+
+  it("says a part is the resume's alone in its Details, with the way to the profile", async () => {
+    const user = userEvent.setup();
+    const [role] = props.profile.experience;
+    render(<ApplicationView {...props} ownParts={[`experience:${role.id}`]} />);
+    await user.click(within(screen.getByRole("group", { name: "Northwind Logistics role" })).getByRole("button", { name: "Details" }));
+    expect(screen.getByText("Only this resume has it. Your profile stays as it is, unless you add it there too.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add to my profile too" }));
+    expect(addPartToProfile).toHaveBeenCalledWith({ id: "app-1", unitId: `experience:${role.id}` });
+    // A part the profile has doesn't offer it.
+    await waitFor(() => expect(screen.queryByRole("form")).not.toBeInTheDocument());
+    await user.click(within(screen.getByRole("group", { name: "Fieldnote role" })).getByRole("button", { name: "Details" }));
+    expect(screen.queryByRole("button", { name: "Add to my profile too" })).not.toBeInTheDocument();
   });
 });
 
@@ -1084,7 +1496,7 @@ describe("one-page trimming on the Resume tab (E10-10)", () => {
     const note = screen.getByRole("note");
     expect(note).toHaveTextContent("Left out to fit the page limit:Studio Brik rolePut back1 bullet from the Fieldnote rolePut back");
     await user.click(within(note).getByRole("button", { name: "Put back 1 bullet from the Fieldnote role" }));
-    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 1 });
+    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 1, document: "RESUME" });
     expect(toast).toHaveBeenLastCalledWith("Put back.");
   });
 
@@ -1098,7 +1510,7 @@ describe("one-page trimming on the Resume tab (E10-10)", () => {
     const note = screen.getByRole("note");
     expect(note).toHaveTextContent("Left out of this resume:Studio Brik role · to fit the page limitPut backLanguagesPut back");
     await user.click(within(note).getByRole("button", { name: "Put back the Languages" }));
-    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 1 });
+    expect(putBackTrimmed).toHaveBeenCalledWith({ id: "app-1", index: 1, document: "RESUME" });
     expect(toast).toHaveBeenLastCalledWith("Put back.");
   });
 
@@ -1134,14 +1546,13 @@ describe("the Email tab", () => {
     expect(within(article).getByRole("group", { name: "Message" })).toHaveTextContent("I'd love to bring calm to Ledgerly's payments.");
   });
 
-  it("points to Settings without an AI provider", async () => {
-    const user = userEvent.setup();
-    render(<ApplicationView {...props} initialTab="email" aiReady={false} />);
-    await user.click(screen.getByRole("button", { name: "Write the email" }));
+  it("says writing it needs an AI provider, with no button that can't work, and keeps Mark as sent (E40-3)", () => {
+    render(<ApplicationView {...props} initialTab="email" aiReady={false} application={{ ...props.application, status: "DRAFT" }} />);
+    expect(screen.queryByRole("button", { name: "Write the email" })).not.toBeInTheDocument();
+    expect(screen.getByText(/^Writing it needs an AI provider\./)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Choose one in Settings" })[0]).toHaveAttribute("href", "/settings?section=ai");
+    expect(screen.getAllByRole("button", { name: "Mark as sent" }).length).toBeGreaterThan(0);
     expect(startWritingEmail).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenLastCalledWith("That needs an AI provider. Choose one in Settings → AI provider.", {
-      action: expect.objectContaining({ label: "Open Settings" }),
-    });
   });
 
   it("keeps writing one started before a reload", () => {

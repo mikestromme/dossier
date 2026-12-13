@@ -1,6 +1,9 @@
 import "server-only";
 
 import { credentialsFor, enabledPortals, loadJobSearchConfig, requestContext } from "./config";
+import { loadSettings } from "@/lib/settings-data";
+
+import { excludedEmployer } from "./employers";
 import { JobSearchError } from "./errors";
 import { postingDetails, searchPostings } from "./index";
 import { isJobSource, type FoundPosting, type JobSource, type SearchPage, type SearchProblem, type SearchQuery } from "./search";
@@ -23,7 +26,12 @@ export async function askSource(
   if (!query.country) return { ok: false, problem: "no-country", message: "Choose a country to search in." };
   try {
     const page = await searchPostings(from, credentialsFor(config, from), query, next, requestContext(from));
-    return { ok: true, source: from, ...page };
+    // Employers the user leaves out (#236) never enter Positions, so nothing is scored for them. Applied here, to what
+    // the portal answered or the cache kept, so a change to the list counts from the next search on.
+    const { excludedEmployers } = await loadSettings();
+    const postings = excludedEmployers.length > 0 ? page.postings.filter((posting) => !excludedEmployer(posting.company, excludedEmployers)) : page.postings;
+    const employers = page.postings.length - postings.length;
+    return { ok: true, source: from, ...page, postings, ...(employers > 0 ? { employers } : {}) };
   } catch (error) {
     if (error instanceof JobSearchError) return { ok: false, problem: error.problem, message: error.message };
     throw error;

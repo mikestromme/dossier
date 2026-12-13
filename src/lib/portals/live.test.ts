@@ -48,6 +48,8 @@ describe.runIf(asked.length > 0)("portals (live)", () => {
     for (const posting of page.postings) {
       expect(foundPostingSchema.safeParse(posting).success, `${posting.externalId} in the shared shape`).toBe(true);
       expect(posting.title).not.toBe("");
+      // A posting nobody can open can't be applied for: the portal moved its link, as FreeHire did (public issue 186).
+      expect(posting.url, `${posting.externalId} has a link`).toMatch(/^https?:\/\//);
     }
     if (page.next) expect((await portal.search(query, fields, page.next, context)).postings.length, "postings on the next page").toBeGreaterThan(0);
 

@@ -233,8 +233,8 @@ export function laneNotes(rows: readonly LaneRow[]): Partial<Record<ApplicationS
 export type RowAction = {
   label: string;
   tab: "resume" | "email" | "conversation";
-  /** The work the click starts on the application's page (U3): Prepare's checklist, or a follow-up's draft. */
-  start?: "prepare" | "follow-up";
+  /** The work the click starts on the application's page (U3): Prepare's checklist, a follow-up's draft, or Mark as sent for one only tracked (E40-1). */
+  start?: "prepare" | "follow-up" | "mark-sent";
 };
 
 /**
@@ -244,7 +244,7 @@ export type RowAction = {
  * a closed application. Drafting on the click comes with E30.
  */
 export function rowAction(
-  row: { status: ApplicationStatus; waiting: number; docs: { resume: boolean; letter: boolean }; flag: { kind: string } | null },
+  row: { status: ApplicationStatus; waiting: number; docs: { resume: boolean; letter: boolean }; flag: { kind: string } | null; /** Only tracked (E40-1): its next step is to send it, not to write documents. */ tracked?: boolean },
   place: "card" | "list" | "header",
 ): RowAction | null {
   const card = place === "card";
@@ -252,6 +252,7 @@ export function rowAction(
     return { label: place === "header" ? "Answer reply" : "Answer", tab: "conversation" };
   switch (row.status) {
     case ApplicationStatus.DRAFT:
+      if (row.tracked) return { label: "Mark as sent", tab: "resume", start: "mark-sent" };
       return row.docs.resume ? { label: card ? "Send" : "Review and send", tab: "email" } : { label: card ? "Finish" : "Finish draft", tab: "resume" };
     case ApplicationStatus.SENT:
     case ApplicationStatus.SCREENING:

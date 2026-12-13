@@ -7,7 +7,7 @@ import { z } from "zod";
 import { ApplicationStatus, JobStatus, Tone } from "@/generated/prisma/enums";
 import { DOCUMENTS_TO_WRITE } from "@/lib/settings";
 import { action, ActionError } from "@/lib/action";
-import { createDraftApplication, createSentApplication } from "@/lib/application-create";
+import { createDraftApplication, createTrackedApplication } from "@/lib/application-create";
 import { matchSchema } from "@/lib/application-data";
 import { handOffPastedPosting } from "@/lib/connector/handoff";
 import { readPostingJob } from "@/lib/jobs/read-posting";
@@ -180,7 +180,7 @@ export const savePostingForLater = action(
   }),
   async ({ posting, postingUrl, details, readJobId, postingId }) => {
     if (postingId) {
-      const { count } = await prisma.posting.updateMany({ where: { id: postingId }, data: { savedAt: new Date(), dismissedAt: null, archivedAt: null, removedAt: null } });
+      const { count } = await prisma.posting.updateMany({ where: { id: postingId }, data: { savedAt: new Date(), dismissedAt: null, dismissReason: "", archivedAt: null, removedAt: null } });
       if (count > 0) return postingId;
     }
     let url = "";
@@ -253,25 +253,30 @@ const SENT_STATUSES = [
 ] as const;
 
 /**
- * "Already sent it?" (public #129): adds an application sent before Dossier,
- * with no documents written, and returns its id. Nothing goes to the AI.
+ * "Just track it" (E40-1; public #129 for one already sent): adds an
+ * application at any stage without documents, and returns its id. Nothing
+ * goes to the AI, so it works without a provider.
  */
-export const addSentApplication = action(
+export const trackApplication = action(
   z.object({
     posting: z.string().trim().max(100_000),
     postingUrl: z.string().max(2000),
     company: z.string().trim().max(200),
     role: z.string().trim().max(200),
-    sentOn: z.iso.date("Give the day you sent it."),
-    status: z.enum(SENT_STATUSES),
+    status: z.enum([ApplicationStatus.DRAFT, ...SENT_STATUSES]),
+    sentOn: z.iso.date("Give the day you sent it.").nullish(),
+    deadline: z.iso.date("Give the day to apply by.").nullish(),
+    note: z.string().max(5000).default(""),
     profileId: z.string().min(1).optional(),
     postingId: z.string().min(1).max(100).nullish(),
     startupId: z.string().min(1).max(100).nullish(),
   }),
-  async ({ posting, postingUrl, company, role, sentOn, status, profileId, postingId, startupId }) => {
+  async ({ posting, postingUrl, company, role, status, sentOn, deadline, note, profileId, postingId, startupId }) => {
     if (!company && !role) throw new ActionError("Give the company or the role.");
+    const sent = status !== ApplicationStatus.DRAFT;
+    if (sent && !sentOn) throw new ActionError("Give the day you sent it.");
     // A day ahead allows for time zones east of the server's.
-    if (Date.parse(`${sentOn}T00:00:00Z`) > Date.now() + 24 * 60 * 60 * 1000) throw new ActionError("The day you sent it can't be in the future.");
-    return createSentApplication({ posting, postingUrl: postingLink(postingUrl), company, role, sentOn, status, profileId, postingId, startupId });
+    if (sent && Date.parse(`${sentOn}T00:00:00Z`) > Date.now() + 24 * 60 * 60 * 1000) throw new ActionError("The day you sent it can't be in the future.");
+    return createTrackedApplication({ posting, postingUrl: postingLink(postingUrl), company, role, status, sentOn: sent ? sentOn : null, deadline, note, profileId, postingId, startupId });
   },
 );

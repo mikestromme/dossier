@@ -6,7 +6,7 @@ import { createTestClient, resetDatabase, TEST_PROFILE_ID } from "@/test/db";
 
 import { seedBuiltIns } from "../../../../prisma/seed/built-ins";
 
-import { addGapSkill, addSentApplication, savePostingForLater, startReadingPosting, startWritingApplication } from "./actions";
+import { addGapSkill, savePostingForLater, startReadingPosting, startWritingApplication, trackApplication } from "./actions";
 
 const db = vi.hoisted(() => ({ client: undefined as ReturnType<typeof createTestClient> | undefined }));
 vi.mock("@/lib/prisma", async () => {
@@ -214,13 +214,27 @@ describe("addGapSkill (E30-5 before writing)", () => {
   });
 });
 
-describe("addSentApplication (public #129)", () => {
+describe("trackApplication (E40-1; public #129)", () => {
   const sent = { posting: "Ledgerly is hiring a Senior Product Designer.", postingUrl: "jobs.example/ledgerly", company: "Ledgerly", role: "Senior Product Designer", sentOn: "2026-09-01", status: "SENT" as const };
 
-  it("adds an application sent on that day, without documents or the AI", async () => {
-    const result = await addSentApplication(sent);
+  it("adds one not sent yet as a Draft, without documents or the AI, with its Apply by and a note", async () => {
+    const result = await trackApplication({ posting: "", postingUrl: "", company: "Ledgerly", role: "Designer", status: "DRAFT", deadline: "2026-12-20", note: "  Ask Jane about the team.  " });
     if (!result.ok) throw new Error(result.error);
-    const application = await prisma().application.findUniqueOrThrow({ where: { id: result.data }, include: { documents: true, events: true, messages: true } });
+    const application = await prisma().application.findUniqueOrThrow({ where: { id: result.data }, include: { documents: true, events: true, notes: true } });
+    expect(application).toMatchObject({ status: "DRAFT", sentAt: null, furthestStage: null, extractedWith: null, deadline: new Date("2026-12-20T00:00:00Z"), postingText: "", postingUrl: "" });
+    expect(application.documents).toEqual([]);
+    expect(application.events).toEqual([]);
+    expect(application.notes.map((note) => note.body)).toEqual(["Ask Jane about the team."]);
+    expect(startJob).not.toHaveBeenCalled();
+    // A Draft doesn't need the day it was sent, and one given is left out.
+    const ignored = await trackApplication({ posting: "", postingUrl: "", company: "Northwind", role: "", status: "DRAFT", sentOn: "2026-09-01" });
+    expect(await prisma().application.findUniqueOrThrow({ where: { id: ignored.ok ? ignored.data : "" } })).toMatchObject({ status: "DRAFT", sentAt: null });
+  });
+
+  it("adds an application sent on that day, without documents or the AI", async () => {
+    const result = await trackApplication(sent);
+    if (!result.ok) throw new Error(result.error);
+    const application = await prisma().application.findUniqueOrThrow({ where: { id: result.data }, include: { documents: true, events: true, messages: true, notes: true } });
     expect(application).toMatchObject({
       status: "SENT",
       title: "Senior Product Designer · Ledgerly",
@@ -233,25 +247,33 @@ describe("addSentApplication (public #129)", () => {
     });
     expect(application.documents).toEqual([]);
     expect(application.messages).toEqual([]);
+    expect(application.notes).toEqual([]);
     expect(application.events).toMatchObject([{ from: "DRAFT", to: "SENT", at: new Date("2026-09-01T12:00:00Z") }]);
     expect(startJob).not.toHaveBeenCalled();
   });
 
   it("records where it stands now, after the day it was sent", async () => {
-    const result = await addSentApplication({ ...sent, status: "INTERVIEW" });
+    const result = await trackApplication({ ...sent, status: "INTERVIEW" });
     if (!result.ok) throw new Error(result.error);
     const application = await prisma().application.findUniqueOrThrow({ where: { id: result.data }, include: { events: { orderBy: { at: "asc" } } } });
     expect(application).toMatchObject({ status: "INTERVIEW", furthestStage: "INTERVIEW", sentAt: new Date("2026-09-01T12:00:00Z") });
     expect(application.events.map((event) => event.to)).toEqual(["SENT", "INTERVIEW"]);
   });
 
-  it("links the posting it was started from, and asks for a company or role and a day that has been", async () => {
+  it("links the posting or startup it was started from, which then show as applied for", async () => {
     const posting = await prisma().posting.create({ data: { source: "JSEARCH", externalId: "job-1", title: "Senior Product Designer" } });
-    const result = await addSentApplication({ ...sent, postingId: posting.id });
-    expect(await prisma().posting.findUniqueOrThrow({ where: { id: posting.id } })).toMatchObject({ applicationId: result.ok ? result.data : "" });
+    const fromPosting = await trackApplication({ ...sent, status: "DRAFT", sentOn: null, postingId: posting.id });
+    expect(await prisma().posting.findUniqueOrThrow({ where: { id: posting.id } })).toMatchObject({ applicationId: fromPosting.ok ? fromPosting.data : "" });
+    const startup = await prisma().startup.create({ data: { source: "HN", externalId: "s-1", company: "Canalworks", summary: "", details: "", location: "", roles: [], emails: [], links: [], score: 0, reasons: [], scoredWith: "match@1" } });
+    const fromStartup = await trackApplication({ ...sent, startupId: startup.id });
+    expect(await prisma().startup.findUniqueOrThrow({ where: { id: startup.id } })).toMatchObject({ applicationId: fromStartup.ok ? fromStartup.data : "" });
+  });
 
-    expect(await addSentApplication({ ...sent, company: " ", role: "" })).toMatchObject({ ok: false, error: "Give the company or the role." });
-    expect(await addSentApplication({ ...sent, sentOn: "2999-01-01" })).toMatchObject({ ok: false, error: "The day you sent it can't be in the future." });
-    expect(await addSentApplication({ ...sent, postingUrl: "not a link" })).toMatchObject({ ok: false });
+  it("asks for a company or role, and for a day that has been when it was sent", async () => {
+    expect(await trackApplication({ ...sent, company: " ", role: "" })).toMatchObject({ ok: false, error: "Give the company or the role." });
+    expect(await trackApplication({ ...sent, sentOn: "2999-01-01" })).toMatchObject({ ok: false, error: "The day you sent it can't be in the future." });
+    expect(await trackApplication({ ...sent, sentOn: null })).toMatchObject({ ok: false, error: "Give the day you sent it." });
+    expect(await trackApplication({ ...sent, postingUrl: "not a link" })).toMatchObject({ ok: false });
+    expect(await trackApplication({ ...sent, status: "DRAFT", sentOn: null, deadline: "soon" })).toMatchObject({ ok: false });
   });
 });

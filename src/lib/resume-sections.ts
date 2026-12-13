@@ -68,8 +68,39 @@ export const sectionLayoutSchema = z.object({
   withReferences: z.boolean().optional(),
   /** Headings this resume calls something else (#339), by section key. */
   titles: z.record(z.string().max(100), z.string().max(100)).optional(),
+  /**
+   * How this resume shows the links in its contact details (E36-2): as what
+   * each is called ("GitHub"), unless it says "ADDRESS", for job sites that
+   * read only a PDF's visible text ("github.com/name").
+   */
+  links: z.enum(["ADDRESS"]).optional(),
+  /**
+   * Whether each role and project prints its "Skills · …" line on this
+   * resume (E36-3); one that doesn't say follows Settings → Documents.
+   */
+  entrySkills: z.boolean().optional(),
+  /**
+   * The skills a role's or project's "Skills · …" line shows on this resume
+   * (E36-6), by the entry's unit id: skill ids, in the order they're shown.
+   * An entry it doesn't list shows all of its skills, as the profile has
+   * them. The profile's own links between skills and entries stay as they are.
+   */
+  skillsOf: z.record(z.string().max(200), z.array(z.string().max(200)).max(200)).optional(),
 });
 export type SectionLayout = z.infer<typeof sectionLayoutSchema>;
+
+/**
+ * The skills an entry's line shows: this resume's choice among the entry's
+ * own, in its order, or all of them when it has none.
+ */
+export function shownSkillIds(layout: Pick<SectionLayout, "skillsOf"> | null | undefined, unitId: string, entrySkillIds: readonly string[]): string[] {
+  const chosen = layout?.skillsOf?.[unitId];
+  return chosen ? [...new Set(chosen)].filter((id) => entrySkillIds.includes(id)) : [...entrySkillIds];
+}
+
+/** How a document shows a link: as what it's called, or as its short address. */
+export type LinksAs = "label" | "address";
+export const linksAs = (layout: Pick<SectionLayout, "links"> | null | undefined): LinksAs => (layout?.links === "ADDRESS" ? "address" : "label");
 
 /** Nobody has moved anything: today's order, which is how resumes were always drawn. */
 export const DEFAULT_SECTION_LAYOUT: SectionLayout = { order: [...BUILT_IN_SECTIONS], off: [] };

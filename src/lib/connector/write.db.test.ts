@@ -156,6 +156,16 @@ describe("a Draft revised in Claude chat (public issue 116)", () => {
     expect(loaded.profileIds).toEqual([backend.id]);
   });
 
+  it("writes a draft changed by hand from its own copy of the profile (E36-4)", async () => {
+    const { applicationId } = await saveWrittenApplication(written());
+    const { changeOwnCopy } = await import("@/lib/frozen-copy");
+    // A role made on the application, which the profile doesn't have.
+    await changeOwnCopy(applicationId, (held) => ({ ...held, experience: [...held.experience, { ...held.experience[0], id: "own-1", role: "Mentor", company: "Design Guild" }] }), { added: ["experience:own-1"] });
+    const resume = { ...written().resume, roles: [...written().resume.roles, { id: "own-1", bullets: ["Mentored four designers"] }] };
+    await reviseWrittenApplication(applicationId, { resume, change: "With the mentoring" });
+    expect((await units(applicationId, "RESUME")).find((unit) => unit.id === "experience:own-1")?.text).toBe("Mentored four designers");
+  });
+
   it("refuses an application that was sent", async () => {
     const { applicationId } = await saveWrittenApplication(written());
     await prisma().application.update({ where: { id: applicationId }, data: { status: "SENT" } });

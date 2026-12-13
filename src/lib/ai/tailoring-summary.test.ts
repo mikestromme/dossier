@@ -99,6 +99,22 @@ describe("tailoringSummary (E7-6)", () => {
     expect(summary.foot).toBe("Double-check the marked details before you send anything.");
   });
 
+  it("says how many parts tailoring left out as less relevant, even when it stays short (E36-13)", () => {
+    const cut = (id: string) => ({ kind: "unit" as const, unit: { id, label: "A part", text: "Text" }, index: 3, lessRelevant: true as const });
+    const line = (leftOut: Parameters<typeof tailoringSummary>[0]["leftOut"]) => tailoringSummary({ ...base, leftOut }).list.find((entry) => entry.startsWith("Left out one") || /^Left out \d/.test(entry));
+    expect(line([])).toBeUndefined();
+    expect(line([cut("project:p2")])).toBe("Left out one project that fits this job less. “Put back”, above the resume, brings it back");
+    expect(line([cut("project:p2"), cut("project:p3"), cut("custom-entry:t1")])).toBe(
+      "Left out 2 projects and one item of your own sections that fit this job less. “Put back”, above the resume, brings any of them back",
+    );
+    expect(line([cut("custom-line:a1"), cut("custom-line:a2")])).toBe("Left out 2 items of your own sections that fit this job less. “Put back”, above the resume, brings any of them back");
+    // What was left out by hand, or to fit a page limit long ago, isn't tailoring's choice.
+    expect(line([{ kind: "unit", unit: { id: "project:p2", label: "A part", text: "Text" }, index: 3, byHand: true }, { kind: "bullets", unitId: "experience:e1", label: "A role", lines: ["A line"] }])).toBeUndefined();
+    // Parts missing from the resume are said with "Show what changed" off too.
+    const short = tailoringSummary({ ...base, showChanges: false, leftOut: [cut("project:p2")] });
+    expect(short.list).toEqual(["Left out one project that fits this job less. “Put back”, above the resume, brings it back"]);
+  });
+
   it("stays short when “Show what changed” is off, and says when strict mode is off", () => {
     const summary = tailoringSummary({ ...base, showChanges: false, strict: false });
     expect(summary).toEqual({

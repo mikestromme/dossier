@@ -64,6 +64,7 @@ describe("FreeHire search", () => {
         place: "Remote — EU",
         remote: true,
         salary: "EUR 90,000–130,000 a year",
+        pay: { min: 90000, max: 130000, currency: "EUR", period: "year" },
         postedAt: "2026-06-18T00:00:00.000Z",
         url: "https://boards.greenhouse.io/acme/jobs/123",
         via: "greenhouse",
@@ -79,12 +80,25 @@ describe("FreeHire search", () => {
         remote: false,
         salary: "",
         postedAt: null,
-        url: "",
-        via: "lever",
+        // Taken from LinkedIn: no link of its own, so the one through FreeHire (public issue 186).
+        url: "https://freehire.me/api/v1/jobs/ux-researcher-northwind/apply",
+        via: "linkedin",
         description: "",
         complete: false,
       },
     ]);
+  });
+
+  it("gives every posting on the sample page a link, its own before the one through FreeHire (public issue 186)", async () => {
+    stubFetch(() => json(freehirePage));
+    const { postings } = await freehire.search(query, {}, null);
+    for (const posting of postings) expect(posting.url, `${posting.externalId} has a link`).toMatch(/^https:\/\//);
+    // With both, the posting's own wins.
+    stubFetch(() => json({ ...freehirePage, data: [{ ...freehirePage.data[0], apply_url: "https://freehire.me/api/v1/jobs/senior-go-engineer-acme-1a2b/apply" }] }));
+    expect((await freehire.search(query, {}, null)).postings[0].url).toBe("https://boards.greenhouse.io/acme/jobs/123");
+    // Neither is taken on trust: a link that isn't http(s) is no link.
+    stubFetch(() => json({ ...freehirePage, data: [{ ...freehirePage.data[1], url: "javascript:alert(1)", apply_url: "javascript:alert(2)" }] }));
+    expect((await freehire.search(query, {}, null)).postings[0].url).toBe("");
   });
 
   it("stops at the last page", async () => {
@@ -132,6 +146,20 @@ describe("FreeHire details and test", () => {
     fetchPosting.mockResolvedValueOnce({ ok: false, error: "unreadable" });
     expect(await freehire.details(bare, {})).toBeNull();
     expect(await freehire.details({ ...bare, url: "" }, {})).toBeNull();
+  });
+
+  it("never reads a posting's text through FreeHire's own redirect (public issue 186)", async () => {
+    stubFetch(() => json(freehirePage));
+    const [, taken] = (await freehire.search(query, {}, null)).postings;
+    expect(taken).toMatchObject({ complete: false, url: "https://freehire.me/api/v1/jobs/ux-researcher-northwind/apply" });
+    expect(await freehire.details(taken, {})).toBeNull();
+    expect(await freehire.details({ ...taken, url: "https://www.freehire.me/jobs/ux-researcher-northwind" }, {})).toBeNull();
+    // Nor through a FreeHire the user hosts themselves, at the address they gave.
+    expect(await freehire.details({ ...taken, url: "https://jobs.example.org/api/v1/jobs/x/apply" }, { server: "https://jobs.example.org" })).toBeNull();
+    expect(fetchPosting).not.toHaveBeenCalled();
+    // A page that only looks alike is the posting's own.
+    fetchPosting.mockResolvedValueOnce({ ok: true, text: "The whole posting.", source: "page", url: "https://notfreehire.me/jobs/1" });
+    expect(await freehire.details({ ...taken, url: "https://notfreehire.me/jobs/1" }, {})).toBe("The whole posting.");
   });
 
   it("tests with one small search", async () => {

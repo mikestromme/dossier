@@ -1,7 +1,7 @@
 "use client";
 
 import { Popover } from "radix-ui";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { Unit } from "@/lib/application-data";
@@ -9,6 +9,8 @@ import { lineText } from "@/lib/changed-lines";
 import { cn } from "@/lib/cn";
 import { isBulletUnit } from "@/lib/unit-text";
 
+import { DetailsPopover } from "./details-editor";
+import { toolbarClassName, toolButton } from "./part-frame";
 import styles from "./unit-frame.module.css";
 
 export type UnitFrameProps = {
@@ -40,10 +42,18 @@ export type UnitFrameProps = {
   onAskAi?: () => void;
   /** Takes it off a tailored resume (#217). */
   onLeaveOut?: () => void;
+  /**
+   * The entry's title line (E36-5): a button of its own next to Edit, named
+   * for what it changes, which opens the form next to the part.
+   */
+  details?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; editor: ReactNode } | null;
+  /**
+   * Its place among the entries of its section (E36-6), when there's more
+   * than one: ↑ and ↓ in the toolbar, and a handle to drag it by. `up` and
+   * `down` are missing at the ends.
+   */
+  move?: { position: number; up?: () => void; down?: () => void; onDragStart: (event: ReactPointerEvent<HTMLElement>) => void; dragging: boolean } | null;
 };
-
-const toolButton =
-  "rounded-[6px] px-[9px] py-[5px] text-on-inverse hover:bg-white/14 focus-visible:outline-on-inverse focus-visible:-outline-offset-2";
 
 /** How long a change's mark stays (E30-12). */
 const LANDING_MS = 4_000;
@@ -52,6 +62,7 @@ const LANDING_MS = 4_000;
  * One unit of a tailored document in the preview (APP-5, APP-6). Hovering it
  * or giving it keyboard focus highlights it and shows its toolbar: Edit,
  * Regenerate, Ask AI and, on a resume, Leave out. Edit swaps in a text box.
+ * An entry with a title line has a button for that too (E36-5).
  */
 export function UnitFrame({
   id,
@@ -71,8 +82,34 @@ export function UnitFrame({
   onRegenerate,
   onAskAi,
   onLeaveOut,
+  details = null,
+  move = null,
 }: UnitFrameProps) {
   const frame = useRef<HTMLDivElement>(null);
+  // A move re-places the unit in the page, which can drop focus: it goes back to the arrow that was used.
+  const moved = useRef<"up" | "down" | null>(null);
+  const position = move?.position;
+  useLayoutEffect(() => {
+    if (!moved.current) return;
+    frame.current?.querySelector<HTMLElement>(`[data-move="${moved.current}"]`)?.focus();
+    moved.current = null;
+  }, [position]);
+  const arrow = (direction: "up" | "down", go: (() => void) | undefined) => (
+    <button
+      type="button"
+      data-move={direction}
+      className={cn(toolButton, "px-[7px] aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent")}
+      aria-label={`Move “${unit.label}” ${direction}`}
+      aria-disabled={!go || undefined}
+      onClick={() => {
+        if (!go) return;
+        moved.current = direction;
+        go();
+      }}
+    >
+      <span aria-hidden="true">{direction === "up" ? "↑" : "↓"}</span>
+    </button>
+  );
   const wasEditing = useRef(editing);
 
   // Leaving the editor puts focus back on the unit, not the top of the page.
@@ -121,7 +158,7 @@ export function UnitFrame({
     };
   }, [landed, linesKey]);
 
-  return (
+  const framed = (
     <div
       ref={frame}
       className={cn(
@@ -130,7 +167,8 @@ export function UnitFrame({
         flashing && !landed && styles.flash,
         landed && !lines && styles.landing,
         busy && styles.busy,
-        editing && styles.editing,
+        (editing || details?.open) && styles.editing,
+        move?.dragging && styles.dragging,
       )}
       data-highlighted={highlightKey ? "" : undefined}
       data-unit={id}
@@ -161,15 +199,23 @@ export function UnitFrame({
         </span>
       ) : (
         !editing && (
-          <div
-            className={cn(
-              styles.toolbar,
-              "gap-0.5 rounded-control bg-inverse p-[3px] font-sans text-xs leading-[1.2] font-medium whitespace-nowrap shadow-toolbar",
+          <div className={cn(styles.toolbar, toolbarClassName)}>
+            {move && (
+              // For the pointer; the arrows at the other end are the keyboard's way.
+              <span aria-hidden="true" title="Drag to move" className={cn(toolButton, "cursor-grab touch-none px-[6px] select-none active:cursor-grabbing")} onPointerDown={move.onDragStart}>
+                ⠿
+              </span>
             )}
-          >
             <button type="button" className={toolButton} onClick={onEdit}>
               Edit
             </button>
+            {details && (
+              <Popover.Trigger asChild>
+                <button type="button" className={toolButton}>
+                  {details.label}
+                </button>
+              </Popover.Trigger>
+            )}
             {onRegenerate && (
               <button type="button" className={toolButton} onClick={onRegenerate}>
                 Regenerate
@@ -185,10 +231,24 @@ export function UnitFrame({
                 Leave out
               </button>
             )}
+            {move && (
+              <>
+                {arrow("up", move.up)}
+                {arrow("down", move.down)}
+              </>
+            )}
           </div>
         )
       )}
     </div>
+  );
+  return details ? (
+    <Popover.Root open={details.open} onOpenChange={details.onOpenChange}>
+      <Popover.Anchor asChild>{framed}</Popover.Anchor>
+      <DetailsPopover>{details.editor}</DetailsPopover>
+    </Popover.Root>
+  ) : (
+    framed
   );
 }
 

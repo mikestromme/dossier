@@ -215,7 +215,11 @@ const searchSchema = z.strictObject({
 const detailsSchema = z.discriminatedUnion("type", [
   /** The search results have all there is. */
   z.strictObject({ type: z.literal("none") }),
-  /** The posting's own page, read like Fetch reads a link, with nothing from the fields. */
+  /**
+   * The posting's own page, read like Fetch reads a link, with nothing from the fields. Never a link on one of the
+   * portal's own hosts: that's its redirect to the posting, and reading through it would count as a click there
+   * (public issue 186). A portal that serves a posting's text itself says so with `request`.
+   */
   z.strictObject({ type: z.literal("page") }),
   /** A request for one posting: {id}, with its description at `description`; then its page, when `thenPage`. */
   z.strictObject({ type: z.literal("request"), ...requestSchema, description: valueSpecSchema, thenPage: z.boolean().default(false) }),

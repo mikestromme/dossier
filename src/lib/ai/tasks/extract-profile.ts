@@ -3,13 +3,13 @@ import { z } from "zod";
 import { LanguageLevel } from "@/generated/prisma/enums";
 import { citationExcerpt, escapeMarks, publicationLink } from "@/lib/citation";
 import { isCountryName } from "@/lib/country-names";
-import { BASICS_FIELDS, sameName, type BasicsField } from "@/lib/profile";
+import { BASICS_FIELDS, LINK_LABEL_MAX, LINK_URL_MAX, linkLabel, MAX_LINKS, sameName, type BasicsField } from "@/lib/profile";
 import { BASICS_LABELS, importedProfileSchema, type ImportedProfile } from "@/lib/profile-import";
 
 import { system, type Task } from "./prompt-parts";
 import { levelRange } from "@/lib/profile-levels";
 
-const EXTRACT_PROFILE_VERSION = "extract-profile@7";
+const EXTRACT_PROFILE_VERSION = "extract-profile@8";
 
 // What the model returns; code checks every part of it (E4-10).
 const text = z.string().nullable();
@@ -27,13 +27,13 @@ const answerSchema = z.object({
     email: text,
     phone: text,
     dob: text,
-    website: text,
     address: text,
     city: text,
     country: text,
-    linkedin: text,
     summary: text,
   }),
+  /** The candidate's own web addresses, each with what it's called (E36-1). */
+  links: z.array(z.object({ label: text, url: z.string() })),
   skills: z.array(z.string()),
   languages: z.array(z.object({ name: z.string(), level: z.enum(LanguageLevel).nullable() })),
   experience: z.array(
@@ -62,7 +62,8 @@ const answerSchema = z.object({
 const INSTRUCTIONS = `You turn the text of a candidate's resume into their profile, as JSON.
 
 Take everything only from the resume: never add, guess or improve facts. Use null, an empty string or an empty list for anything it doesn't say.
-- basics: name; headline (their current title or one-line description); email; phone; dob (date of birth as YYYY-MM-DD, only if the resume gives the full date); website; address (street and number); city; country; linkedin (the URL or handle); summary (their profile or summary paragraph, in their words).
+- basics: name; headline (their current title or one-line description); email; phone; dob (date of birth as YYYY-MM-DD, only if the resume gives the full date); address (street and number); city; country; summary (their profile or summary paragraph, in their words).
+- links: the candidate's own web addresses among their contact details (a website, portfolio, LinkedIn, GitHub and the like), in the resume's order. url: exactly as the resume writes it; label: what the site is called ("LinkedIn", "GitHub", "Portfolio", "Website"). Not an employer's, a project's or a certificate's link.
 - skills: skills, tools and methods the resume lists or clearly names, each short ("Figma", "Design systems", "User research"), once each.
 - languages: spoken languages with a level: NATIVE, or the CEFR level C2, C1, B2, B1, A2 or A1 ("fluent" is C1, "business" B2, "basic" A2). Use null when no level is given.
 - experience: every role, most recent first. startYear and endYear as four-digit years, startMonth and endMonth as 1–12 (null when only a year is given); current is true when the role hasn't ended ("present", "today"). descriptor: a line under the role's title that describes the company or the role rather than what they did ("Series B fintech, 40 people"), word for word, if there is one. volunteering: true for unpaid volunteer work, such as an entry under a volunteering heading, false for a job. bullets: what they did, one item per point, in the resume's words. skills: the skills from your skills list this role mentions.
@@ -101,7 +102,7 @@ export const extractProfile: Task<{ resume: string; today?: Date }, ImportedProf
 };
 
 /** Basics that must be in the file as they're given (#371); a headline, summary or date of birth may be worded or formatted anew. */
-const LITERAL_BASICS: ReadonlySet<BasicsField> = new Set(["name", "email", "phone", "website", "address", "city", "country", "linkedin"]);
+const LITERAL_BASICS: ReadonlySet<BasicsField> = new Set(["name", "email", "phone", "address", "city", "country"]);
 
 /**
  * The answer as a profile, trusting nothing: dates in range and in the file,
@@ -161,6 +162,18 @@ function checkedProfile(answer: z.infer<typeof answerSchema>, resume: string, to
     basics[field] = value;
   }
 
+  // Links as the file writes them (#371), once each; a label the model left out is the site's own name.
+  const links: ImportedProfile["links"] = [];
+  for (const entry of answer.links) {
+    const url = clean(entry.url).slice(0, LINK_URL_MAX);
+    if (!url || links.some((link) => sameName(link.url, url))) continue;
+    if (!inResume(url)) {
+      leftOut.push(`Link “${url}”: not in the file`);
+      continue;
+    }
+    if (links.length < MAX_LINKS) links.push({ label: (clean(entry.label) || linkLabel(url)).slice(0, LINK_LABEL_MAX), url });
+  }
+
   // Skills once each; a role's skill that the list lacks joins the list.
   const skillNames: string[] = [];
   const addSkill = (name: string) => {
@@ -197,6 +210,7 @@ function checkedProfile(answer: z.infer<typeof answerSchema>, resume: string, to
 
   return importedProfileSchema.parse({
     basics,
+    links,
     skills: skillNames.map((name) => ({ name, found: inResume(name) })),
     languages: answer.languages
       .filter((language) => clean(language.name))

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 
-import { loadAiConfig, loadAiSettingsView } from "@/lib/ai/config";
+import { loadAiConfig, loadAiSettingsView, loadAiSettingsViewFor } from "@/lib/ai/config";
 import { agentPortal, jobSearchView, loadJobSearchConfig } from "@/lib/job-search/config";
 import { portalUpdates } from "@/lib/portals/updates";
 import { COUNTRIES } from "@/lib/job-search/countries";
@@ -9,10 +9,12 @@ import { isDesktopApp } from "@/lib/desktop";
 import { loadSearch } from "@/lib/posting-searches";
 import { agentPortals } from "@/lib/agent/run";
 import { listAgentSearches } from "@/lib/agent/searches";
+import { promptCatalog } from "@/lib/ai/prompt-catalog";
 import { providerOption } from "@/lib/ai/provider-options";
 import { lastNightlyBackup } from "@/lib/backup-schedule";
 import { backupsDir } from "@/lib/backups";
 import { mcpUrl } from "@/lib/connector/oauth";
+import { listPersonalTokens } from "@/lib/connector/personal-tokens";
 import { exportFileName } from "@/lib/data-export";
 import { isSqliteUrl } from "@/lib/database";
 import { env } from "@/lib/env";
@@ -34,9 +36,10 @@ import { AgentSection } from "./agent-section";
 import { PortalCatalog } from "./browse-portals";
 import { AiBehaviour } from "./ai-behaviour";
 import { AiDataFlows } from "./ai-data-flows";
-import { AiProviderSection } from "./ai-provider-section";
+import { AiProviderSection, ScoringProviderSwitch } from "./ai-provider-section";
 import { DataSection } from "./data-section";
 import { DocumentsSection } from "./documents-section";
+import { PromptsSection } from "./prompts-section";
 import { GoogleSection } from "./google-section";
 import { GoogleNotice } from "./google-notice";
 import { JobSearchSection } from "./job-search-section";
@@ -56,7 +59,12 @@ export const metadata: Metadata = { title: "Settings" };
 export default async function SettingsPage({ searchParams }: PageProps<"/settings">) {
   const params = await searchParams;
   const section = settingsSectionFromParam(params.section);
-  const [settings, status, aiView] = await Promise.all([loadSettings(), loadSettingsStatus(), section === "ai" ? loadAiSettingsView() : null]);
+  const [settings, status, aiView, scoringAiView] = await Promise.all([
+    loadSettings(),
+    loadSettingsStatus(),
+    section === "ai" ? loadAiSettingsView() : null,
+    section === "ai" || section === "scoring" ? loadAiSettingsViewFor("scoring") : null,
+  ]);
 
   return (
     <SettingsScreen
@@ -69,12 +77,13 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
       ) : aiView ? (
         <>
           <AiProviderSection initial={aiView} />
+          <ScoringProviderSwitch initial={scoringAiView} />
           <AiBehaviour initial={{ creativity: settings.creativity, strict: settings.strict, showDiff: settings.showDiff, dailyNoteAi: settings.dailyNoteAi }} />
         </>
       ) : section === "jobs" ? (
-        <JobSearchSection initial={await jobSearchViewWithUpdates()} archiveDays={settings.archiveAfterDays} />
+        <JobSearchSection initial={await jobSearchViewWithUpdates()} archiveDays={settings.archiveAfterDays} excludedEmployers={settings.excludedEmployers} />
       ) : section === "scoring" ? (
-        <ScoringSection initial={scoringView(await loadScoringConfig())} />
+        <ScoringSection initial={scoringView(await loadScoringConfig())} scoringModel={scoringAiView?.model ?? null} />
       ) : section === "agent" ? (
         <AgentSection
           initial={{
@@ -124,7 +133,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         </>
       ) : section === "connector" ? (
         <ConnectorSection
-          initial={{ on: settings.connectorEnabledAt !== null, redirects: settings.connectorRedirects }}
+          initial={{ on: settings.connectorEnabledAt !== null, redirects: settings.connectorRedirects, tokens: await listPersonalTokens() }}
           address={mcpUrl(env.DOSSIER_PUBLIC_URL ?? (await requestOrigin()))}
           inDesktopApp={isDesktopApp()}
         />
@@ -142,6 +151,9 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
           }}
           jobRetentionHours={settings.jobRetentionHours}
         />
+      ) : section === "prompts" ? (
+        // The fixed parts as they are with today's settings: "Never invent experience", and the language.
+        <PromptsSection prompts={promptCatalog(settings.guidance, { strict: settings.strict, language: settings.docLanguage })} />
       ) : section === "documents" ? (
         <DocumentsSection
           // Only these fields: the settings also hold the encrypted API key, which never leaves the server.
@@ -153,6 +165,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             customLanguages: settings.customLanguages,
             fileNamePattern: settings.fileNamePattern,
             includeRefs: settings.includeRefs,
+            entrySkills: settings.entrySkills,
             documentsToWrite: settings.documentsToWrite,
           }}
           preview={await filePreview()}

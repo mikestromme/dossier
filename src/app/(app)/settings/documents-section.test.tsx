@@ -22,6 +22,7 @@ const initial: DocumentSettings = {
   customLanguages: ["Farsi"],
   fileNamePattern: "{name} – {company} – {doc}",
   includeRefs: false,
+  entrySkills: true,
 };
 const preview = { name: "Jane Doe", company: "Ledgerly", role: "Senior Product Designer" };
 const open = () => render(<DocumentsSection initial={initial} preview={preview} />);
@@ -41,6 +42,7 @@ describe("Documents settings (E10-3)", () => {
     expect(screen.getByLabelText("Date format")).toHaveDisplayValue("27 September 2026");
     expect(screen.getByLabelText("Cover letter tone")).toHaveDisplayValue("Warm");
     expect(screen.getByRole("switch", { name: "Include references" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("switch", { name: "Show each entry's skills" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByLabelText("Documents to write")).toHaveDisplayValue("Resume and cover letter");
   });
 
@@ -63,6 +65,9 @@ describe("Documents settings (E10-3)", () => {
     expect(updateSettings).toHaveBeenLastCalledWith({ docLanguage: null });
     await user.click(screen.getByRole("switch", { name: "Include references" }));
     expect(updateSettings).toHaveBeenLastCalledWith({ includeRefs: true });
+    // The "Skills · …" line under each role and project (E36-3).
+    await user.click(screen.getByRole("switch", { name: "Show each entry's skills" }));
+    expect(updateSettings).toHaveBeenLastCalledWith({ entrySkills: false });
   });
 
   it("chooses which documents New application writes (#367)", async () => {

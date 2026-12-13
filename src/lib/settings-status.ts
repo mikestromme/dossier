@@ -43,7 +43,9 @@ export type StatusInputs = {
     test: { at: Date; ok: boolean; seconds: number | null; error: string | null } | null;
   };
   documents: { paper: string; language: string; tone: string };
-  scoring: { name: string; problem: string | null; scoredThisMonth: number };
+  /** How many prompts have guidance the user changed (E39-3), and how many of those Dossier's own text has moved on from. */
+  prompts: { changed: number; stale: number };
+  scoring: { name: string; problem: string | null; scoredThisMonth: number; /** The last score couldn't reach its model (E37-2): when, and what was said. */ unreachable?: { at: Date; message: string } | null };
   jobs: { portals: readonly PortalStatusInput[]; runs: readonly SearchRunInput[] };
   agent: {
     enabled: boolean;
@@ -132,6 +134,8 @@ function jobsStatus({ jobs }: StatusInputs, now: Date): SectionStatus {
 function scoringStatus({ scoring }: StatusInputs): SectionStatus {
   const meta = scoring.scoredThisMonth === 0 ? "Nothing scored this month yet" : `${plural(scoring.scoredThisMonth, "posting")} scored this month`;
   if (scoring.problem) return look(scoring.name, scoring.problem, "Needs a look", { summary: "scoring can't run", fix: "Fix scoring" });
+  // Not "on" while the last score couldn't reach its model (E37-2): the next one that works says so again.
+  if (scoring.unreachable) return look(scoring.name, scoring.unreachable.message, "Couldn't reach it", { summary: "scoring couldn't reach its model", fix: "See scoring" });
   return on(`${scoring.name}, with reasons`, meta, scoring.name);
 }
 
@@ -179,12 +183,24 @@ function aboutStatus({ about }: StatusInputs): SectionStatus {
   return on(`You have ${about.version}, the latest`, meta, about.version);
 }
 
+/** How the AI writes: Dossier's own guidance, or how many prompts the user changed (E39-3). A changed one whose default moved on is worth a look, but nothing's wrong. */
+function promptsStatus({ prompts }: StatusInputs): SectionStatus {
+  if (prompts.changed === 0) return on("Dossier's own guidance", "How the AI writes, which you can change", "Dossier's own");
+  const state = `${plural(prompts.changed, "prompt")} changed`;
+  if (prompts.stale > 0) {
+    const moved = prompts.stale === 1 ? "Dossier's own text for one of them has changed since" : `Dossier's own text for ${prompts.stale} of them has changed since`;
+    return on(`${state} · ${moved}`, "Yours is still used. See what's new, or restore it", `${prompts.changed} changed · ${prompts.stale} to look at`);
+  }
+  return on(state, "The rest are Dossier's own", `${prompts.changed} changed`);
+}
+
 /** Every section's status. */
 export function settingsStatus(inputs: StatusInputs) {
   const { now } = inputs;
   return {
     ai: aiStatus(inputs, now),
     documents: on(`${inputs.documents.paper} · ${inputs.documents.language} · ${inputs.documents.tone.toLowerCase()} tone`, "Resume and letter, as you set them", `${inputs.documents.paper} · ${inputs.documents.language}`),
+    prompts: promptsStatus(inputs),
     scoring: scoringStatus(inputs),
     jobs: jobsStatus(inputs, now),
     agent: agentStatus(inputs, now),

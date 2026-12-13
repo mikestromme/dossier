@@ -19,7 +19,7 @@ import { openPendingTab, sendPendingTab } from "@/lib/claude-tab";
 
 
 import { addGapSkill, fetchPostingText, handOffToClaude, savePostingForLater, startReadingPosting, startScoringPosting, startWritingApplication } from "./actions";
-import { AlreadySent } from "./already-sent";
+import { TrackIt } from "./track-it";
 import { createDraftStore } from "./draft-store";
 import { PasteStep, type StartFrom } from "./paste-step";
 import { ReviewStep } from "./review-step";
@@ -77,6 +77,11 @@ type FromPosting = {
   url: string;
   /** False when only the start of the posting came through. */
   complete: boolean;
+  /** Its title and company, for Just track it (E40-1). */
+  title?: string;
+  company?: string;
+  /** It has no text of its own, as a position added by hand may not (E40-2). */
+  noText?: boolean;
 };
 
 function detailsFrom(extracted: Extracted): Details {
@@ -238,11 +243,21 @@ export function NewApplication({
   // application" would, at the paste step, to check before reading it.
   useEffect(() => {
     if (!fromPosting) return;
-    draftStore?.set({ ...initial, posting: fromPosting.text, postingUrl: fromPosting.url, postingId: fromPosting.id, startupId: fromPosting.startup?.id ?? null });
+    draftStore?.set({
+      ...initial,
+      posting: fromPosting.text,
+      postingUrl: fromPosting.url,
+      postingId: fromPosting.id,
+      startupId: fromPosting.startup?.id ?? null,
+      // Its company and title until it's read, for Just track it (E40-1); reading replaces them.
+      details: { ...initial.details, company: fromPosting.company ?? fromPosting.startup?.company ?? "", role: fromPosting.title ?? "" },
+    });
     toast(
       fromPosting.startup
         ? `Here's what Startups knows about ${fromPosting.startup.company}, without its addresses. Add the role you're after if it doesn't say, then read it.`
-        : fromPosting.complete
+        : fromPosting.noText
+          ? "This position has no posting text yet. Paste it to have documents written, or just track it."
+          : fromPosting.complete
           ? "Here's the posting from Find jobs. Check it, then read it."
           : "Only the start of this posting came through. Paste the rest from the posting's page, then read it.",
     );
@@ -250,8 +265,9 @@ export function NewApplication({
   }, [fromPosting, initial, router]);
   const [starting, setStarting] = useState(false);
   const [fetching, setFetching] = useState(false);
-  // "Already sent it?" (public #129), open under the paste step.
-  const [alreadySent, setAlreadySent] = useState(false);
+  // "Just track it" (E40-1; public #129), open under the paste step. Without an AI provider, and without Claude to
+  // write with, it's what New application can do, so it starts open (E40-3).
+  const [tracking, setTracking] = useState(!aiReady && !writeInClaude);
   const [readRevision, setReadRevision] = useState(0);
 
   // E11-3: a new step replaces the controls of the last one, so focus moves to
@@ -448,9 +464,9 @@ export function NewApplication({
           links={
             <>
               <span>
-                Already sent it?{" "}
-                <button type="button" className={link} onClick={() => setAlreadySent(true)}>
-                  Add it to keep track
+                Only want to keep track of it?{" "}
+                <button type="button" className={link} onClick={() => setTracking(true)}>
+                  Just track it
                 </button>
               </span>
               {!aiReady && !writeInClaude && (
@@ -480,17 +496,21 @@ export function NewApplication({
               )}
             </>
           }
-          alreadySent={
-            alreadySent && (
-              <AlreadySent
-                from={{ posting: draft.posting, postingUrl: draft.postingUrl, profileId, postingId: draft.postingId ?? null, startupId: draft.startupId ?? null }}
+          tracking={
+            tracking && (
+              <TrackIt
+                from={{ posting: draft.posting, profileId, postingId: draft.postingId ?? null, startupId: draft.startupId ?? null }}
+                // What was read, or what the posting or startup it came from says until then (E40-1).
                 initial={{ company: draft.details.company, role: draft.details.role }}
+                postingUrl={draft.postingUrl}
+                onPostingUrl={(postingUrl) => update({ postingUrl })}
+                aiReady={aiReady}
                 onAdded={(id) => {
                   toast("Added to your applications.");
                   draftStore?.clear();
                   router.push(`/applications/${id}`);
                 }}
-                onCancel={() => setAlreadySent(false)}
+                onCancel={() => setTracking(false)}
               />
             )
           }

@@ -149,7 +149,7 @@ export const refineJob = defineJob({
         select: { id: true },
       });
       return { messageId: reply.id, edited: applied.map(({ document, unitId }) => ({ document, unitId })) };
-    }, { version: { cause: VersionCause.REFINED, detail: request } });
+    }, { version: { cause: VersionCause.REFINED, detail: request, writtenWith: promptVersion } });
   },
 });
 

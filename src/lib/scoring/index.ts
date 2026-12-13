@@ -2,6 +2,7 @@ import "server-only";
 
 import { AiError } from "@/lib/ai/errors";
 import { fitFromAnswers, type PostingFit } from "@/lib/fit";
+import { loadSettings, saveSettings } from "@/lib/settings-data";
 
 import { loadScoringConfig, type ScoringConfig } from "./config";
 import { SCORING_MODELS } from "./models";
@@ -31,9 +32,24 @@ export async function scoringProblem(config?: ScoringConfig): Promise<string | n
 export async function loadPostingScorer(): Promise<PostingScorer> {
   const config = await loadScoringConfig();
   const answer = await SCORING_MODELS[config.scorer].load(config);
+  // Whether the last score failed because its model couldn't be reached (E37-2). Settings says so until a score
+  // works again; kept here so a run of scores writes it once, not once a posting.
+  let unreachable = (await loadSettings()).scoringUnreachable !== null;
   return async (posting, profile, signal) => {
-    const { answers, scoredWith } = await answer(posting, profile, signal);
-    return { data: fitFromAnswers(answers), scoredWith };
+    try {
+      const { answers, scoredWith } = await answer(posting, profile, signal);
+      if (unreachable) {
+        unreachable = false;
+        await saveSettings({ scoringUnreachable: null });
+      }
+      return { data: fitFromAnswers(answers), scoredWith };
+    } catch (error) {
+      if (error instanceof AiError && error.kind === "unreachable") {
+        unreachable = true;
+        await saveSettings({ scoringUnreachable: { at: new Date().toISOString(), message: error.message } });
+      }
+      throw error;
+    }
   };
 }
 
@@ -45,6 +61,8 @@ export async function testScorer(scorer: Scorer, timeoutMs: number): Promise<{ c
   const started = performance.now();
   try {
     const { model } = await SCORING_MODELS[scorer].test(config, timeoutMs);
+    // The model in use answers again: what the last score ran into is over.
+    if (scorer === config.scorer) await saveSettings({ scoringUnreachable: null });
     return { connected: true, model, seconds: Math.round((performance.now() - started) / 100) / 10 };
   } catch (error) {
     if (error instanceof AiError) return { connected: false, message: error.message };

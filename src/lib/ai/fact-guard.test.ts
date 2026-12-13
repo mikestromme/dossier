@@ -4,7 +4,7 @@ import { demoProfile } from "@/lib/demo-profile";
 
 import sample from "../../../prisma/seed/prototype-sample.json";
 
-import { factSources, guardSources, guardUnits, sourcesFor, unverifiedFacts } from "./fact-guard";
+import { factSources, guardSources, guardUnits, sourcesFor, unverifiedFacts, ownText } from "./fact-guard";
 
 const profile = demoProfile();
 const extracted = {
@@ -121,5 +121,18 @@ describe("guardUnits", () => {
       { id: "experience:e1", label: "Northwind Logistics role", text: "Led the carrier portal redesign", serves: [{ line: "Led the carrier portal redesign", requirements: ["Portals"] }] },
       { id: "skills", label: "Skills", text: "Kubernetes · Figma" },
     ]);
+  });
+});
+
+describe("what an application's own documents say (E36-12)", () => {
+  it("is the text of every part that isn't marked", () => {
+    expect(
+      ownText([
+        { id: "summary", label: "Summary", text: "Designer at Harbourline." },
+        { id: "experience:e1", label: "Role", text: "Grew revenue 40% at Stripe", unverified: ["Stripe", "40%"] },
+        { id: "paragraph:own", label: "Paragraph", text: "Fourteen years on the water.", unverified: [] },
+      ]),
+    ).toBe("Designer at Harbourline.\nFourteen years on the water.");
+    expect(ownText([])).toBe("");
   });
 });

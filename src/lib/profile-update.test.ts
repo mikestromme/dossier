@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { demoProfile, demoResumeUnits } from "@/lib/demo-profile";
 
-import { profileUpdate } from "./profile-update";
+import { editedParts, profileUpdate } from "./profile-update";
 import type { ProfileData } from "./profile";
 
 const live = demoProfile();
@@ -34,6 +34,44 @@ describe("profileUpdate (#301)", () => {
     expect(result.copy?.experience[0].role).toBe("Head of Design");
     expect(result.copy?.basics.email).toBe("new@example.com");
     expect(result.units).toEqual(units);
+  });
+
+  it("leaves what was changed or added by hand on the resume as it is (E36-4)", () => {
+    const [role, ...rest] = live.experience;
+    const mine = { ...role, id: "own-1", role: "Mentor", company: "Design Guild" };
+    const copy = { ...copyOf(live), basics: { ...live.basics, name: "Jane A. Doe" }, experience: [{ ...role, role: "Lead Designer" }, ...rest, mine] };
+    const marks = { edited: ["header", `experience:${role.id}`], added: ["experience:own-1"] };
+    // An entry made on the resume has its part there.
+    const held = [...units, { id: "experience:own-1", label: "Design Guild role", text: "Mentored four designers" }];
+    const changed = {
+      ...live,
+      basics: { ...live.basics, name: "Janet Doe", summary: "A new summary." },
+      experience: [{ ...role, role: "Head of Design" }, ...rest.map((entry, index) => (index === 0 ? { ...entry, company: "Renamed Co" } : entry))],
+    };
+    const result = update({ copy, marks, units: held, live: changed });
+    // The header and the role edited here stay; the summary isn't part of the header.
+    expect(result.copy?.basics).toMatchObject({ name: "Jane A. Doe", summary: "A new summary." });
+    expect(result.copy?.experience.find((entry) => entry.id === role.id)?.role).toBe("Lead Designer");
+    // The entry made here stays, and everything else is brought up to date.
+    expect(result.copy?.experience.find((entry) => entry.id === "own-1")).toEqual(mine);
+    expect(result.copy?.experience.find((entry) => entry.id === rest[0].id)?.company).toBe("Renamed Co");
+    expect(result.changed).toBe(true);
+
+    // With nothing else changed in the profile, there's nothing to update.
+    expect(update({ copy, marks, units: held, live: { ...live, experience: [{ ...role, role: "Head of Design" }, ...rest] } }).changed).toBe(false);
+    // Without the marks, the profile's version wins, as on a resume that was only sent.
+    expect(update({ copy, units: held, live: changed }).copy?.experience.find((entry) => entry.id === role.id)?.role).toBe("Head of Design");
+  });
+
+  it("takes a part edited by hand from the profile when that's the answer, and keeps the others (E36-10)", () => {
+    const [role, second, ...rest] = live.experience;
+    const copy = { ...copyOf(live), basics: { ...live.basics, name: "Jane A. Doe" }, experience: [{ ...role, role: "Lead Designer" }, { ...second, role: "Edited too" }, ...rest] };
+    const marks = { edited: ["header", `experience:${role.id}`, `experience:${second.id}`], added: [] };
+    const changed = { ...live, basics: { ...live.basics, name: "Janet Doe" }, experience: [{ ...role, role: "Head of Design" }, { ...second, role: "From the profile" }, ...rest] };
+    const result = update({ copy, marks, take: [`experience:${role.id}`], live: changed });
+    expect(result.copy?.experience.slice(0, 2).map((entry) => entry.role)).toEqual(["Head of Design", "Edited too"]);
+    expect(result.copy?.basics.name).toBe("Jane A. Doe");
+    expect(result.changed).toBe(true);
   });
 
   it("keeps an entry since deleted from the profile", () => {
@@ -96,5 +134,39 @@ describe("profileUpdate (#301)", () => {
     expect(result.copy).toBeNull();
     expect(result.changed).toBe(true);
     expect(result.units.map((unit) => unit.id)).toContain("project:new-project");
+  });
+});
+
+describe("the parts edited by hand that the profile has differently (E36-10)", () => {
+  const [role, second] = live.experience;
+  const asked = (changes: Partial<Parameters<typeof editedParts>[0]>) => editedParts({ copy: copyOf(live), marks: { edited: [] }, live, units, language: "English", ...changes });
+
+  it("lists each with this resume's version next to the profile's, in words", () => {
+    const copy = { ...copyOf(live), basics: { ...live.basics, name: "Jane A. Doe", city: "Utrecht" }, experience: [{ ...role, role: "Lead Designer", endYear: 2025, endMonth: 6, current: false }, ...live.experience.slice(1)] };
+    const parts = asked({ copy, marks: { edited: ["header", `experience:${role.id}`] } });
+    expect(parts.map((part) => [part.part, part.name])).toEqual([["header", "Name and contact details"], [`experience:${role.id}`, units.find((unit) => unit.id === `experience:${role.id}`)?.label]]);
+    expect(parts[0].here).toContain("Jane A. Doe");
+    expect(parts[0].here).toContain("Utrecht, Netherlands");
+    expect(parts[0].inProfile).toContain(`${live.basics.name} · ${live.basics.headline}`);
+    expect(parts[1].here).toMatch(/^Lead Designer, Northwind Logistics · Mar 2021 – Jun 2025/);
+    expect(parts[1].inProfile).toMatch(/^Senior Product Designer, Northwind Logistics · Mar 2021 – Present/);
+  });
+
+  it("leaves out a part the profile has the same way, one it no longer has, and one that was never edited", () => {
+    const copy = { ...copyOf(live), experience: [role, { ...second, role: "Edited here" }, ...live.experience.slice(2)] };
+    // Marked, but the same as the profile's again.
+    expect(asked({ copy, marks: { edited: [`experience:${role.id}`] } })).toEqual([]);
+    // Edited here, and since deleted from the profile: there's no profile version to take.
+    expect(asked({ copy, marks: { edited: [`experience:${second.id}`] }, live: { ...live, experience: live.experience.filter((entry) => entry.id !== second.id) } })).toEqual([]);
+    // Different from the profile, but not by hand: the update just brings it up to date.
+    expect(asked({ copy, marks: { edited: [] } })).toEqual([]);
+  });
+
+  it("finds an item of the user's own sections by its part on the resume", () => {
+    const item = { id: "i1", title: "Mentor", subtitle: "Code Club", details: "", link: "", onResumes: true, startYear: 2022, startMonth: null, endYear: null, endMonth: null, current: true };
+    const section = { id: "s1", title: "Volunteering", format: "ENTRIES" as const, countsAs: "EXTRA_ACTIVITIES" as const, items: [item] };
+    const copy = { ...copyOf(live), customSections: [{ ...section, items: [{ ...item, subtitle: "Coder Dojo" }] }] };
+    const parts = asked({ copy, marks: { edited: ["custom-item:i1"] }, live: { ...live, customSections: [section] }, units: [...units, { id: "custom-entry:i1", label: "Mentor", text: "" }] });
+    expect(parts).toEqual([{ part: "custom-item:i1", name: "Mentor", here: "Mentor, Coder Dojo · 2022 – Present", inProfile: "Mentor, Code Club · 2022 – Present" }]);
   });
 });

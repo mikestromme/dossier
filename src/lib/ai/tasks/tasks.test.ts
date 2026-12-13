@@ -212,7 +212,7 @@ describe("tailorResume", () => {
 
   it("returns units, keeping only real roles and the profile's own skills (APP-4)", async () => {
     const { data, promptVersion } = await tailorResume(model(answer), { profile, extracted, match: null, facts: [], posting }, options);
-    expect(promptVersion).toBe("tailor-resume@10");
+    expect(promptVersion).toBe("tailor-resume@11");
     expect(data.map((unit) => unit.id)).toEqual([
       "summary",
       "experience:e1",
@@ -348,7 +348,7 @@ describe("writeCoverLetter", () => {
   it("returns the recipient, greeting, paragraphs and the tone's sign-off for an English letter (APP-10, E8-11)", async () => {
     const provider = model(answer);
     const { data, promptVersion } = await writeCoverLetter(provider, { profile, extracted, match, tone: "FORMAL", facts: [], posting }, options);
-    expect(promptVersion).toBe("write-cover-letter@7");
+    expect(promptVersion).toBe("write-cover-letter@8");
     expect(data).toEqual([
       { id: "recipient", label: "Recipient", text: "Ledgerly · Hiring team\nAmsterdam" },
       { id: "greeting", label: "Greeting", text: "Dear Ledgerly team," },
@@ -420,7 +420,7 @@ describe("writeEmail", () => {
   it("writes the recipient, subject and message, ending with the sign-off and name", async () => {
     const provider = model(answer);
     const { data, promptVersion } = await writeEmail(provider, input, options);
-    expect(promptVersion).toBe("write-email@2");
+    expect(promptVersion).toBe("write-email@3");
     expect(data).toEqual([
       { id: "to", label: "Recipient", text: "John Doe <john.doe@example.com>" },
       { id: "subject", label: "Subject", text: "Application: Senior Product Designer, Jane Doe" },
@@ -467,7 +467,7 @@ describe("regenerateUnit", () => {
     const unit = resume.find((entry) => entry.id === "experience:e1")!;
     const provider = model({ text: "- Rebuilt the carrier portal\n• Grew the design system\n" });
     const { data, promptVersion } = await regenerateUnit(provider, { kind: "RESUME", unit, document: resume, profile, extracted, tone: "WARM", facts: [], posting }, options);
-    expect(promptVersion).toBe("regenerate-unit@6");
+    expect(promptVersion).toBe("regenerate-unit@7");
     expect(data).toMatchObject({ id: "experience:e1", text: "Rebuilt the carrier portal\nGrew the design system" });
     expect(prompt(provider)).toContain(`Write a new version of "${unit.label}" (experience:e1)`);
     expect(sent(provider).system).not.toContain(COVER_LETTER_APPROACH);
@@ -518,7 +518,7 @@ describe("refineChat", () => {
       declined: false,
     };
     const { data, promptVersion } = await refineChat(model(answer), input, options);
-    expect(promptVersion).toBe("refine-chat@10");
+    expect(promptVersion).toBe("refine-chat@11");
     expect(data).toEqual({
       reply: "I made the letter more formal.",
       tone: "FORMAL",
@@ -622,6 +622,35 @@ describe("the fact guard in the writing tasks (E6-6)", () => {
     expect(data.some((unit) => unit.unverified)).toBe(false);
   });
 
+  it("takes what the user wrote on the documents as fact, unless it's marked (E36-12)", async () => {
+    // A paragraph added by hand, with a name and a number neither the profile nor the posting has.
+    const unit = { id: "paragraph:own", label: "Paragraph", text: "I planned the seasons of the Harbourline rowing club for 14 years." };
+    const again = { text: "For 14 years I ran the planning at Harbourline." };
+    const regenerated = await regenerateUnit(model(again), { kind: "COVER_LETTER", unit, document: [unit], profile, extracted, tone: "WARM", facts: [], posting }, options);
+    expect(regenerated.data.unverified).toBeUndefined();
+    // A part that's marked "check this" doesn't vouch for itself.
+    const marked = { ...unit, unverified: ["Harbourline", "14"] };
+    const flagged = await regenerateUnit(model(again), { kind: "COVER_LETTER", unit: marked, document: [marked], profile, extracted, tone: "WARM", facts: [], posting }, options);
+    expect(flagged.data.unverified).toEqual(["Harbourline", "14"]);
+
+    // The chat can lean on it from another part, and change the part itself.
+    const own = { id: "experience:own", label: "Harbourline role", text: "Planned the seasons of the Harbourline rowing club for 14 years" };
+    const summary = { id: "summary", label: "Summary", text: "Product designer." };
+    const edits = [
+      { document: "RESUME", unitId: "summary", text: "Designer who also ran Harbourline's planning for 14 years." },
+      { document: "RESUME", unitId: "experience:own", text: "Ran the planning of the Harbourline rowing club for 14 years" },
+      // It never adds a part, or empties one.
+      { document: "RESUME", unitId: "experience:new", text: "A role nobody added" },
+      { document: "RESUME", unitId: "experience:own", text: " " },
+    ];
+    const chat = { request: "Mention the club", history: [], target: null, letter: [], profile, extracted, tone: "WARM" as const, facts: [], posting };
+    const refined = await refineChat(model({ reply: "Done.", edits, tone: null, declined: false }), { ...chat, resume: [summary, own] }, options);
+    expect(refined.data.edits.map((edit) => [edit.unitId, edit.unverified])).toEqual([["summary", undefined], ["experience:own", undefined]]);
+    // Without that part on the resume, the same summary is marked.
+    const without = await refineChat(model({ reply: "Done.", edits: edits.slice(0, 1), tone: null, declined: false }), { ...chat, resume: [summary] }, options);
+    expect(without.data.edits[0].unverified).toEqual(["Harbourline", "14"]);
+  });
+
   it("checks the letter, a regenerated unit and chat edits too", async () => {
     const letter = await writeCoverLetter(model({ recipient: "", greeting: "", paragraphs: [{ label: "Opening", text: "I grew revenue by 40% at Stripe." }], signOff: "" }), { profile, extracted, match: null, tone: "WARM", facts: [], posting }, options);
     expect(letter.data[0].unverified).toEqual(["Stripe", "40%"]);
@@ -676,7 +705,7 @@ describe("prepareInterview (E30-6)", () => {
       { profile, extracted, match: null, interview: { round: 2, minutes: 45, place: "Google Meet", people: "Lotte de Vries\nRuben Kok" }, facts: [] },
       options,
     );
-    expect(promptVersion).toBe("prepare-interview@1");
+    expect(promptVersion).toBe("prepare-interview@2");
     expect(data).toHaveLength(6);
     expect(data[0]).toEqual({ text: "Item 1", why: "From the posting" });
     expect(prompt(provider)).toContain("The interview: round 2, 45 minutes, Google Meet, with Lotte de Vries, Ruben Kok.");

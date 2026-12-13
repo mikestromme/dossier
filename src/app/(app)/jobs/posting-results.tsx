@@ -2,24 +2,28 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 
 import { FitDetails } from "@/components/fit-details";
 import { ScoreMenu } from "@/components/score-menu";
 import { listingList, listingPreview, ListingRow, listingSplit, PreviewBody, PreviewCard, PreviewFacts, PreviewHeader, RowTag } from "@/components/listing";
 import { ScoreRing } from "@/components/score-ring";
+import { FitEstimateBadge } from "@/components/fit-estimate";
+import { fitEstimateOf } from "@/lib/fit-estimate";
 import { coverageOf } from "@/lib/posting-coverage";
 import { linksAttribution, SourceAttribution } from "@/components/source-attribution";
 import { toast, toastResult } from "@/components/toast";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useJob } from "@/hooks/use-job";
 import { openPendingTab, sendPendingTab } from "@/lib/claude-tab";
 import { cn } from "@/lib/cn";
+import { leftOutLine } from "@/lib/job-search/employers";
 import { isBoardLink } from "@/lib/dedupe";
 import type { JobView } from "@/lib/jobs/runner";
-import { postedAgo, postingKey, type FoundPosting, type LibraryFilters, type PostingState, type ProfileFit, type ShownPosting } from "@/lib/job-search/search";
+import { DISMISS_REASON_MAX, postedAgo, postingKey, type FoundPosting, type LibraryFilters, type PostingState, type ProfileFit, type ShownPosting } from "@/lib/job-search/search";
 import { portalNames, postingPage, sourceInfo } from "@/lib/job-search/sources";
 
 import {
@@ -31,6 +35,7 @@ import {
   removeAllArchived,
   removeArchivedPostings,
   restorePosting,
+  saveDismissReason,
   savePostingForLater,
   splitSameJob,
   startScoringPosting,
@@ -50,6 +55,8 @@ export type PostingResultsProps = {
   postings: ShownPosting[];
   /** The filters, for the next pages and for which postings belong in the list. */
   filters: LibraryFilters;
+  /** How many postings the employer list hides here or kept out of the search shown (#236). */
+  leftOutByEmployers?: number;
   /** How many postings the filters show in all, and whether there are more to load. */
   total: number;
   more: boolean;
@@ -143,7 +150,7 @@ export function PostingResults(props: PostingResultsProps) {
   const save = async (posting: ShownPosting) => {
     const result = toastResult(await savePostingForLater({ posting: withoutState(posting) }));
     if (!result.ok) return;
-    change(posting, { saved: true, dismissed: false, new: false, archived: false, postingId: result.data.postingId });
+    change(posting, { saved: true, dismissed: false, dismissReason: "", new: false, archived: false, postingId: result.data.postingId });
     setSelectedKey(postingKey(posting));
   };
 
@@ -159,14 +166,14 @@ export function PostingResults(props: PostingResultsProps) {
   const restore = async (posting: ShownPosting, saved: boolean) => {
     const result = toastResult(await restorePosting({ source: posting.source, externalId: posting.externalId, saved }));
     if (!result.ok) return;
-    change(posting, { dismissed: false, saved });
+    change(posting, { dismissed: false, dismissReason: "", saved });
     if (show === "dismissed") toast("Brought back. It's in Positions again.");
   };
 
   const dismiss = async (posting: ShownPosting) => {
     const result = await dismissFoundPosting({ posting: withoutState(posting) });
     if (!result.ok) return void toast(result.error);
-    change(posting, { dismissed: true, saved: false, new: false, archived: false });
+    change(posting, { dismissed: true, dismissReason: "", saved: false, new: false, archived: false });
     toast("Dismissed. It won't come back, from any search.", {
       action: {
         label: "Undo",
@@ -284,6 +291,15 @@ export function PostingResults(props: PostingResultsProps) {
       {/* The 600 px list (E32-1), beside the preview on wide windows. */}
       <div className={listingList}>
         <p className={cn("px-5 pt-3 pb-1 text-meta text-muted", visible.length === 0 && "hidden")}>{counted}</p>
+        {/* Employers the user leaves out (#236): hidden here, and never brought by a search. */}
+        {(props.leftOutByEmployers ?? 0) > 0 && (
+          <p className="px-5 pb-1 text-meta text-muted">
+            {leftOutLine(props.leftOutByEmployers ?? 0)} ·{" "}
+            <Link href="/settings?section=jobs" className="underline underline-offset-2 hover:text-ink">
+              Change the list
+            </Link>
+          </p>
+        )}
         {archive && visible.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-5 py-2">
             <Checkbox
@@ -330,6 +346,7 @@ export function PostingResults(props: PostingResultsProps) {
             now={now}
             onSelect={select}
             scoring={scoring}
+            salaryFilter={props.filters.pay !== null}
           />
         )}
 
@@ -350,6 +367,7 @@ export function PostingResults(props: PostingResultsProps) {
           onUnsave={() => void unsave(selected)}
           onDismiss={() => void dismiss(selected)}
           onRestore={() => void restore(selected, false)}
+          onReason={(dismissReason) => updateState(postingKey(selected), { dismissReason })}
           scoring={scoring[postingKey(selected)] ?? null}
           onScore={(profiles) => void score(selected, profiles)}
           profiles={props.profiles ?? []}
@@ -404,8 +422,11 @@ function PostingList({
   now,
   onSelect,
   scoring,
+  salaryFilter = false,
 }: {
   postings: ShownPosting[];
+  /** The Salary filter is on (E37-5): a posting that stays without a salary as numbers says so. */
+  salaryFilter?: boolean;
   /** In the Archive: the postings selected, by postingKey; null elsewhere. */
   chosen: ReadonlySet<string> | null;
   onChoose: (key: string) => void;
@@ -453,7 +474,11 @@ function PostingList({
               // The coverage ring (E32-2); an empty one until it's scored.
               lead={
                 fit ? (
-                  <ScoreRing {...coverageOf(fit)} />
+                  // The fit estimate under it (#530), when the engine added the score up.
+                  <span className="flex flex-col items-center gap-1">
+                    <ScoreRing {...coverageOf(fit)} />
+                    {fitEstimateOf(fit) && <FitEstimateBadge score={fitEstimateOf(fit)!.score} />}
+                  </span>
                 ) : (
                   <span aria-hidden="true" className={cn("block h-7 w-11 rounded-full border border-dashed border-line-strong", Boolean(scoring[key]) && "motion-safe:animate-pulse")} />
                 )
@@ -465,8 +490,11 @@ function PostingList({
                 postedAgo(posting.postedAt, now),
                 // Where it was listed: every portal that found it, else the board its portal found it on.
                 posting.state.foundOn.length > 1 ? portalNames(posting.state.foundOn.map((entry) => entry.portal)) : posting.via || portalNames([posting.source]),
-                posting.salary,
+                // Under the Salary filter (E37-5), one that stays without a salary as numbers says so.
+                salaryFilter && !posting.pay ? (posting.salary ? `${posting.salary} (not as numbers)` : "no salary given") : posting.salary,
                 foundByAgent(posting.state),
+                // Why it was dismissed (E38-4), on the Dismissed tab.
+                posting.state.dismissed && posting.state.dismissReason ? `Reason: ${posting.state.dismissReason}` : "",
                 fit ? (fit.profileName ? `fits ${fit.profileName} best` : "") : scoring[key] ? "scoring…" : "not scored yet",
               ]
                 .filter(Boolean)
@@ -503,6 +531,60 @@ function StateBadges({ state, now }: { state: PostingState; now: Date }) {
   );
 }
 
+/** A dismissed posting's reason (E38-4): shown, and given, changed or taken away here. */
+function DismissReason({ posting, onSaved }: { posting: ShownPosting; onSaved: (reason: string) => void }) {
+  const reason = posting.state.dismissReason;
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (draft === null || saving) return;
+    setSaving(true);
+    const result = toastResult(await saveDismissReason({ source: posting.source, externalId: posting.externalId, reason: draft }));
+    setSaving(false);
+    if (!result.ok) return;
+    onSaved(result.data.reason);
+    setDraft(null);
+  };
+
+  if (draft === null) {
+    return (
+      <p className="flex flex-wrap items-baseline gap-x-2 text-meta text-muted">
+        {reason ? (
+          <span>
+            Reason: <span className="text-ink">{reason}</span>
+          </span>
+        ) : (
+          <span>No reason given.</span>
+        )}
+        <Button variant="text" size="sm" onClick={() => setDraft(reason)}>
+          {reason ? "Change the reason" : "Add a reason"}
+        </Button>
+      </p>
+    );
+  }
+  return (
+    <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => void save(event)}>
+      <Input
+        label="Why you dismissed it"
+        hint="Shown here on the Dismissed tab. Leave it empty to take it away."
+        className="min-w-60 flex-1"
+        maxLength={DISMISS_REASON_MAX}
+        autoFocus
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      <Button type="submit" size="sm" aria-disabled={saving || undefined}>
+        {saving ? "Saving…" : "Save"}
+      </Button>
+      <Button variant="text" size="sm" onClick={() => setDraft(null)}>
+        Cancel
+      </Button>
+    </form>
+  );
+}
+
 type Text = { status: "ready"; text: string } | { status: "loading" } | { status: "partial"; text: string };
 
 /** The selected posting: its facts, what to do with it, and its whole text. */
@@ -514,6 +596,7 @@ function PostingDetail({
   onUnsave,
   onDismiss,
   onRestore,
+  onReason,
   scoring,
   onScore,
   profiles,
@@ -529,6 +612,8 @@ function PostingDetail({
   onUnsave: () => void;
   onDismiss: () => void;
   onRestore: () => void;
+  /** A dismissed posting's reason was given, changed or taken away (E38-4). */
+  onReason: (reason: string) => void;
   /** While it's being scored (#208): the step under way. */
   scoring: { step: string | null } | null;
   onScore: (profiles?: string) => void;
@@ -653,6 +738,7 @@ function PostingDetail({
         }
       />
 
+      {state.dismissed && !state.archived && <DismissReason posting={posting} onSaved={onReason} />}
       {state.applicationId && (
         <p role="note" className="rounded-card bg-track px-4 py-3 text-meta">
           You&apos;ve applied for this.{" "}

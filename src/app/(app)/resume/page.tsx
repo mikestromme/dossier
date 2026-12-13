@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 
+import { profileUnits } from "@/lib/ai/tasks/tailor-resume";
+import { documentLabels } from "@/lib/document-labels";
 import { loadProfile } from "@/lib/profile-data";
 import { listProfiles, loadProfileSettings, openProfileId } from "@/lib/profiles";
 import { loadSettings } from "@/lib/settings-data";
@@ -32,10 +34,13 @@ export default async function BaseResumePage({ searchParams }: PageProps<"/resum
       usage={usage}
       baseThemeId={own.baseThemeId}
       paper={settings.paper}
+      partNames={Object.fromEntries(profileUnits(profile, documentLabels(own.resumeLanguage)).map((unit) => [unit.id, unit.label]))}
       includeReferences={settings.includeRefs}
+      entrySkills={settings.entrySkills}
       language={own.resumeLanguage}
       sections={own.resumeSections}
       fitToPage={own.fitBaseResume}
+      tailoring={{ projects: own.projectsOnResume, items: own.sectionItemsOnResume }}
       initialPanel={panel === "sections" ? "sections" : "themes"}
     />
   );

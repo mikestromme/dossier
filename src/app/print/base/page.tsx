@@ -34,7 +34,7 @@ export default async function PrintBaseResumePage({ searchParams }: PageProps<"/
   return (
     <>
       <style>{printCss(theme, settings.paper, fit)}</style>
-      <ResumeDocument theme={theme} profile={profile} paper={settings.paper} includeReferences={settings.includeRefs} sections={own.resumeSections} language={own.resumeLanguage} fit={fit} />
+      <ResumeDocument theme={theme} profile={profile} paper={settings.paper} includeReferences={settings.includeRefs} entrySkills={settings.entrySkills} sections={own.resumeSections} language={own.resumeLanguage} fit={fit} />
     </>
   );
 }

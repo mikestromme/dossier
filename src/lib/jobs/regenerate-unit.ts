@@ -49,7 +49,7 @@ export const regenerateUnitJob = defineJob({
     if (!application || !units || !unit || unit.text !== from) return { outcome: "changed" as const };
 
     const [provider, options, profile, facts] = await Promise.all([getAiProvider(), loadTaskOptions(), profileOfApplication(application.frozen, application.profileId), loadFactTexts(applicationId)]);
-    const { data } = await regenerateUnit(
+    const { data, promptVersion } = await regenerateUnit(
       provider,
       {
         kind: document,
@@ -74,7 +74,7 @@ export const regenerateUnitJob = defineJob({
       if (data.unverified?.length) current.unverified = data.unverified;
       else delete current.unverified;
       return { outcome: "rewritten" as const, previous, unit: { ...current } };
-    }, { version: { cause: VersionCause.REGENERATED, detail: unit.label } });
+    }, { version: { cause: VersionCause.REGENERATED, detail: unit.label, writtenWith: promptVersion } });
   },
 });
 

@@ -21,4 +21,10 @@ describe("settings sections", () => {
   it("groups every section once, in the sections' order (E34)", () => {
     expect(SETTINGS_GROUPS.flatMap((group) => group.sections)).toEqual(SETTINGS_SECTIONS.map((section) => section.id));
   });
+
+  it("has Prompts with what's written, after Documents (E39-3)", () => {
+    expect(SETTINGS_GROUPS.find((group) => group.sections.includes("prompts"))).toMatchObject({ label: "Writing", sections: ["ai", "documents", "prompts", "scoring"] });
+    expect(settingsSectionFromParam("prompts")).toBe("prompts");
+    expect(settingsSectionHref("prompts")).toBe("/settings?section=prompts");
+  });
 });

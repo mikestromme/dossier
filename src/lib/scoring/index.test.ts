@@ -13,14 +13,37 @@ const state = vi.hoisted(() => ({
   config: { scorer: "AI", saved: false, keys: { JEV: { key: null, keyState: "none" } }, openrouterModel: "openai/gpt-6-luna" } as ScoringConfig,
   aiReady: true,
   provider: null as unknown,
+  // The settings scoring reads and writes: when its model last couldn't be reached (E37-2).
+  settings: { scoringUnreachable: null as { at: string; message: string } | null },
+  saves: [] as Record<string, unknown>[],
+  /** The separate scoring provider's config (public issue 170), or null while it's off. */
+  override: null as null | Record<string, unknown>,
+  created: [] as unknown[],
+}));
+vi.mock("@/lib/settings-data", () => ({
+  loadSettings: async () => ({ ...state.settings, scoringProvider: state.override ? "OPENAI" : null }),
+  saveSettings: async (changes: { scoringUnreachable?: { at: string; message: string } | null }) => {
+    state.saves.push(changes);
+    if (changes.scoringUnreachable !== undefined) state.settings = { ...state.settings, scoringUnreachable: changes.scoringUnreachable };
+  },
 }));
 
 vi.mock("./config", async (importOriginal) => ({ ...(await importOriginal<typeof import("./config")>()), loadScoringConfig: async () => state.config }));
-vi.mock("@/lib/ai/config", () => ({ isAiConfigured: async () => state.aiReady, loadAiConfig: async () => ({ timeoutMs: 60_000 }) }));
+vi.mock("@/lib/ai/config", () => ({
+  isAiConfigured: async () => state.aiReady,
+  loadAiConfigFor: async () => state.override ?? { provider: "LOCAL", baseUrl: "http://main", model: "main-model", apiKey: null, apiKeyProblem: null, timeoutMs: 60_000 },
+}));
 vi.mock("@/lib/ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ai")>()),
-  getAiProvider: async () => state.provider,
-  createProvider: () => state.provider,
+  // The main provider, which scoring uses while it has none of its own.
+  getAiProvider: async () => {
+    state.created.push("main");
+    return state.provider;
+  },
+  createProvider: (config: unknown) => {
+    state.created.push(config);
+    return state.provider;
+  },
 }));
 vi.mock("@/lib/ai/task-options", () => ({ loadTaskOptions: async () => ({ creativity: "BALANCED", strict: true, language: null }) }));
 vi.mock("@/lib/usage-data", () => ({ recordUsage: vi.fn() }));
@@ -48,7 +71,67 @@ const signal = new AbortController().signal;
 beforeEach(() => {
   state.config = { scorer: "AI", saved: false, keys: { JEV: { key: null, keyState: "none" } }, openrouterModel: "openai/gpt-6-luna" };
   state.aiReady = true;
+  state.settings = { scoringUnreachable: null };
+  state.saves = [];
+  state.override = null;
+  state.created = [];
   vi.mocked(scoreWithJev).mockClear();
+});
+
+describe("a scoring model that can't be reached (E37-2, public issue 184)", () => {
+  const unreachable = new AiError("unreachable", "Couldn't reach your Local model at http://localhost:11434. Check that Ollama or llama.cpp is running there, or pick another provider in Settings → AI provider.");
+
+  it("is remembered with what was said, once for a run of scores, and forgotten by the next score that works", async () => {
+    let down = true;
+    state.provider = new MockProvider({
+      reply: () => {
+        if (down) throw unreachable;
+        return { requirements: [{ line: 0, kind: "must", covered: false, evidence: "", skill: "" }], work: { level: 3, reason: "" }, extra: { level: 3, reason: "" }, education: { level: 2, reason: "" }, seniority: { fit: "fits", reason: "" }, location: { fit: "fits", reason: "" }, thin: false };
+      },
+    });
+    const score = await loadPostingScorer();
+    await expect(score(posting, profile, signal)).rejects.toBe(unreachable);
+    expect(state.settings.scoringUnreachable).toMatchObject({ message: unreachable.message, at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
+    await expect(score(posting, profile, signal)).rejects.toBe(unreachable);
+    expect(state.saves).toHaveLength(2);
+
+    // It answers again: the first score that works clears it, and the ones after write nothing.
+    down = false;
+    await score(posting, profile, signal);
+    expect(state.settings.scoringUnreachable).toBeNull();
+    await score(posting, profile, signal);
+    expect(state.saves).toHaveLength(3);
+
+    // A new run starts from what's kept.
+    state.settings = { scoringUnreachable: { at: "2026-12-13T10:00:00.000Z", message: unreachable.message } };
+    state.saves = [];
+    await (await loadPostingScorer())(posting, profile, signal);
+    expect(state.saves).toEqual([{ scoringUnreachable: null }]);
+  });
+
+  it("is only that: a wrong key, a slow model or a bad answer isn't kept", async () => {
+    for (const kind of ["auth", "timeout", "invalid-output", "rate-limited"] as const) {
+      state.provider = new MockProvider({
+        reply: () => {
+          throw AiError.of(kind);
+        },
+      });
+      await expect((await loadPostingScorer())(posting, profile, signal)).rejects.toMatchObject({ kind });
+    }
+    expect(state.saves).toEqual([]);
+  });
+
+  it("is forgotten when Test connection on the model in use works", async () => {
+    state.settings = { scoringUnreachable: { at: "2026-12-13T10:00:00.000Z", message: unreachable.message } };
+    state.provider = new MockProvider({ model: "qwen2.5:3b" });
+    expect(await testScorer("AI", 5_000)).toMatchObject({ connected: true });
+    expect(state.settings.scoringUnreachable).toBeNull();
+    // Another model's test says nothing about the one in use.
+    state.settings = { scoringUnreachable: { at: "2026-12-13T10:00:00.000Z", message: unreachable.message } };
+    state.config = { ...state.config, keys: { ...state.config.keys, JEV: { key: "jev-key", keyState: "set" } } } as ScoringConfig;
+    expect(await testScorer("JEV", 5_000)).toMatchObject({ connected: true });
+    expect(state.settings.scoringUnreachable).not.toBeNull();
+  });
 });
 
 describe("scoringProblem (#274)", () => {
@@ -98,6 +181,40 @@ describe("loadPostingScorer (E25)", () => {
     expect(data.redFlags).toEqual(["Missing: You know Figma."]);
     expect(provider.calls[0].messages[0].content).toContain("0: You know Figma.");
     expect(scoreWithJev).not.toHaveBeenCalled();
+  });
+
+  it("scores through the separate scoring provider when one is set, even without a main one (public issue 170)", async () => {
+    state.provider = new MockProvider({
+      reply: () => ({
+        requirements: [{ line: 0, kind: "must", covered: true, evidence: "Figma (skill)", skill: "Figma" }],
+        work: { level: 3, reason: "" },
+        extra: { level: 3, reason: "" },
+        education: { level: 2, reason: "" },
+        seniority: { fit: "fits", reason: "" },
+        location: { fit: "fits", reason: "" },
+        thin: false,
+      }),
+    });
+    state.aiReady = false;
+    state.override = { provider: "OPENAI", baseUrl: "https://llm.example/v1", model: "score-model", apiKey: "sk-score", apiKeyProblem: null, timeoutMs: 60_000 };
+    await (await loadPostingScorer())(posting, profile, signal);
+    expect(state.created).toEqual([expect.objectContaining({ baseUrl: "https://llm.example/v1", model: "score-model", apiKey: "sk-score" })]);
+    expect(await scoringProblem()).toBeNull();
+    expect(await testScorer("AI", 1000)).toMatchObject({ connected: true });
+    expect(state.created[1]).toMatchObject({ baseUrl: "https://llm.example/v1", timeoutMs: 1000 });
+
+    // Without the key its hosted provider needs, it says so, whatever the main provider has.
+    state.aiReady = true;
+    state.override = { ...state.override, provider: "ANTHROPIC", apiKey: null };
+    expect(await scoringProblem()).toBe("Enter the scoring provider's API key in Settings → AI provider first.");
+    state.override = { ...state.override, apiKey: "sk", model: null };
+    expect(await scoringProblem()).toBe("Choose a model for scoring in Settings → AI provider first.");
+  });
+
+  it("uses the main provider while the override is off", async () => {
+    state.provider = new MockProvider({ reply: () => ({}) });
+    await loadPostingScorer();
+    expect(state.created).toEqual(["main"]);
   });
 
   it("fails with what's missing", async () => {

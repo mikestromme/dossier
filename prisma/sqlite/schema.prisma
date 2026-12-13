@@ -356,6 +356,8 @@ enum ThemeFont {
   MANROPE
   WORK_SANS
   SPACE_GROTESK
+  JOST
+  ARCHIVO_WIDE
   PLEX_MONO
   JETBRAINS_MONO
 }
@@ -370,6 +372,8 @@ enum ThemeLayout {
   SPLIT
   /// The same with the sidebar at the end of the line.
   SPLIT_END
+  /// Two columns of nearly the same width: the sidebar's sections fill the first (E35).
+  COLUMNS
 }
 
 enum ThemeAlign {
@@ -388,6 +392,10 @@ enum HeadingStyle {
   BAR
   /// Small caps on a pale band of the accent.
   BAND
+  /// Larger capitals, widely spaced (E35).
+  WIDE
+  /// Bold capitals over a rule in the document's ink (E35).
+  BOLD_RULE
 }
 
 /// The name, headline and contact details: on the page, or on a block of the accent.
@@ -396,10 +404,12 @@ enum HeaderStyle {
   BANNER
 }
 
-/// The sidebar of sidebar layouts: on the page, or on a pale tint of the accent.
+/// The sidebar of sidebar layouts: on the page, on a pale tint of the accent,
+/// or as a dark rounded panel with light text (E35).
 enum SidebarStyle {
   PLAIN
   TINTED
+  DARK
 }
 
 /// A role's or degree's dates: on its title line, or in a column before it.
@@ -414,6 +424,44 @@ enum PhotoShape {
   ROUNDED
   SQUARE
   PORTRAIT
+  /// A portrait with rounded corners (E35).
+  ROUNDED_PORTRAIT
+  /// A portrait with a round top (E35).
+  ARCH
+  /// A circle on a disc of the highlight colour, set off behind it (E35).
+  DISC
+}
+
+/// How large a resume shows the photo (E35): as themes always have, or about twice that.
+enum PhotoSize {
+  REGULAR
+  LARGE
+}
+
+/// The page's colour (E35): white, a flat tint of the highlight, or the
+/// highlight fading in down or across the sheet.
+enum PageStyle {
+  WHITE
+  TINT
+  FADE_DOWN
+  FADE_ACROSS
+}
+
+/// The name at the top of a resume (E35): as themes always have, or large
+/// and heavy with a word per line, as typed or in capitals.
+enum NameStyle {
+  REGULAR
+  LARGE
+  LARGE_CAPS
+}
+
+/// How a resume shows each language's level (E35): in words, as five dots,
+/// as a mark on a line, or in a small table with the level in words.
+enum LanguageStyle {
+  WORDS
+  DOTS
+  LINE
+  TABLE
 }
 
 /// Where a resume shows the profile photo (#224). SIDEBAR needs a sidebar
@@ -451,6 +499,25 @@ model Theme {
   dateStyle     DateStyle     @default(INLINE)
   photoShape    PhotoShape    @default(CIRCLE)
   photoPosition PhotoPosition @default(HEADER_END)
+  photoSize     PhotoSize     @default(REGULAR)
+  /// The second colour, "#rrggbb", for shapes only (the page, discs, glows,
+  /// quote marks), never for text; empty for none (E35).
+  highlight     String        @default("")
+  pageStyle     PageStyle     @default(WHITE)
+  nameStyle     NameStyle     @default(REGULAR)
+  languageStyle LanguageStyle @default(WORDS)
+  /// Ornaments (E35): a bar down the edge of every page, a vertical word, a
+  /// glow behind the name, a quote mark on the summary, and the headline in
+  /// handwriting above the name.
+  edgeBar        Boolean      @default(false)
+  verticalWord   Boolean      @default(false)
+  /// The vertical word as typed; empty for the document's own label ("Resume").
+  word           String       @default("")
+  glow           Boolean      @default(false)
+  quoteMark      Boolean      @default(false)
+  scriptHeadline Boolean      @default(false)
+  /// The look depends on the layout, so a tailored resume keeps it (E35-10).
+  keepsLayout    Boolean      @default(false)
   documents     Document[]
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
@@ -602,8 +669,9 @@ model Application {
   /// The language the documents were written in, e.g. "English".
   language            String            @default("")
   /// The tailored resume follows its theme's layout, sidebar included; off
-  /// means a single column (APP-4, decided in E5-1 #42).
-  followThemeLayout   Boolean           @default(false)
+  /// means a single column (APP-4, decided in E5-1 #42). Null follows the
+  /// theme: one whose look depends on its layout keeps it (E35-10).
+  followThemeLayout   Boolean?
   /// Whether the tailored resume shows the profile photo; null follows the
   /// profile's "Show on resumes" (#224).
   showPhoto           Boolean?
@@ -712,6 +780,8 @@ enum VersionCause {
   BEFORE_RESTORE
   /// An earlier version brought back.
   RESTORED
+  /// A change made by hand (E36-9): an edit, or a part added, left out, put back or moved. `detail` says which, in words.
+  BY_HAND
 }
 
 /// A tailored document's units as they were at one point (E8-10).
@@ -723,6 +793,12 @@ model DocumentVersion {
   cause      VersionCause
   /// What changed, e.g. the part's name or the chat request.
   detail     String       @default("")
+  /// What the units don't say (E36-9): what was left out, each entry's skills, and the application's own
+  /// copy of the profile when this change changed it. Null on a version from before 1.16.
+  state      Json?
+  /// The prompt version that wrote it, as on the document, when the AI wrote this version (E39-4).
+  /// It ends in "+own" when the prompt held guidance the user changed. Null for a change by hand, and before 1.16.
+  writtenWith String?
   createdAt  DateTime     @default(now())
 
   @@index([documentId, createdAt])
@@ -846,6 +922,14 @@ model Posting {
   remote        Boolean?
   /// As the source writes it.
   salary        String        @default("")
+  /// The salary as numbers (E37-3): its lower and upper end, a year, when the source gave amounts with a period or
+  /// the text reads without doubt (src/lib/pay.ts). Null when it doesn't, and for an end that isn't given.
+  salaryMin     Int?
+  salaryMax     Int?
+  /// Its currency's code, "EUR"; empty when the source doesn't say. Nothing is converted.
+  salaryCurrency String       @default("")
+  /// What the amounts were given for before they were brought to a year: year, month, week, day or hour. Empty without numbers.
+  salaryPeriod  String        @default("")
   postedAt      DateTime?
   /// Where to read it or apply; always http(s).
   url           String        @default("")
@@ -857,6 +941,8 @@ model Posting {
   savedAt       DateTime?
   /// Dismissed postings stay out of later searches.
   dismissedAt   DateTime?
+  /// Why, when the user or Claude said (E38-4): shown on the Dismissed tab, and cleared when it's brought back. Empty without one.
+  dismissReason String        @default("")
   /// The application made from it; deleting the application keeps the posting.
   applicationId String?       @unique
   application   Application?  @relation(fields: [applicationId], references: [id], onDelete: SetNull)
@@ -955,6 +1041,26 @@ model ClaudePaste {
   createdAt DateTime @default(now())
 
   @@index([expiresAt])
+}
+
+/// A personal token (E38-5, public #104): a script or another MCP app uses
+/// the connector with it in place of the sign-in. It's kept as a hash only,
+/// is never exported, and stops working when it expires, is revoked, on
+/// Disconnect all apps, or with a new DOSSIER_PASSWORD or DOSSIER_SECRET.
+model PersonalToken {
+  id                  String    @id @default(cuid())
+  /// What it's for, as the user named it; one token per name.
+  name                String    @unique
+  /// The token's SHA-256, hex. The token is shown once when it's made and kept nowhere.
+  hash                String    @unique
+  /// Only the tools that read, then.
+  readOnly            Boolean   @default(false)
+  /// passwordFingerprint() when it was made: another password or secret revokes it.
+  passwordFingerprint String
+  /// Null for a token that doesn't expire.
+  expiresAt           DateTime?
+  lastUsedAt          DateTime?
+  createdAt           DateTime  @default(now())
 }
 
 // ─── Job agent (E16) ─────────────────────────────────────────────────────────

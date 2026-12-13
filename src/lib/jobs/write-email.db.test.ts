@@ -66,8 +66,8 @@ describe("writeEmailJob", () => {
       { id: "subject", text: "Application: Senior Product Designer" },
       { id: "body", text: expect.stringMatching(/^Dear John,\n\nI'm applying/) },
     ]);
-    expect(document.writtenWith).toBe("write-email@2");
-    expect(document.versions.map((version) => version.cause)).toEqual(["WRITTEN"]);
+    expect(document.writtenWith).toBe("write-email@3");
+    expect(document.versions.map((version) => [version.cause, version.writtenWith])).toEqual([["WRITTEN", "write-email@3"]]);
     const prompt = JSON.stringify(mock.calls[0]);
     expect(prompt).toMatch(/Dutch/);
     // The letter's paragraphs go along; its sender's contact details never do.

@@ -48,11 +48,26 @@ describe("the parts of the status (E34-1)", () => {
 describe("loadSettingsStatus (E34-1)", () => {
   it("reads every section from what's stored", async () => {
     const status = await loadSettingsStatus(now);
-    expect(Object.keys(status)).toEqual(["ai", "documents", "scoring", "jobs", "agent", "google", "notifications", "connector", "data", "about"]);
+    expect(Object.keys(status)).toEqual(["ai", "documents", "prompts", "scoring", "jobs", "agent", "google", "notifications", "connector", "data", "about"]);
     expect(status.documents.state).toBe("A4 · The posting's language · warm tone");
+    expect(status.prompts.state).toBe("Dossier's own guidance");
     expect(status.jobs.tone).toBe("off");
     expect(status.agent.tone).toBe("off");
     expect(status.notifications.tone).toBe("off");
+  });
+
+  it("doesn't say Scoring is on while its model couldn't be reached at the last score (E37-2)", async () => {
+    const message = "Couldn't reach your Local model at http://localhost:11434. Check that Ollama or llama.cpp is running there, or pick another provider in Settings → AI provider.";
+    // With a model chosen, so scoring is set up: one that isn't says that first.
+    await saveSettings({ provider: "LOCAL", baseUrl: "http://localhost:11434", model: "qwen2.5:3b", scoringUnreachable: { at: "2026-11-16T09:00:00.000Z", message } });
+    expect((await loadSettingsStatus(now)).scoring).toMatchObject({ tone: "look", note: "Couldn't reach it", meta: message });
+    await saveSettings({ scoringUnreachable: null });
+    expect((await loadSettingsStatus(now)).scoring.note).not.toBe("Couldn't reach it");
+  });
+
+  it("counts the prompts whose guidance is changed (E39-3)", async () => {
+    await saveSettings({ guidance: { "write-cover-letter": { text: "Two short paragraphs.", from: 1 }, "house-style": { text: "British spelling.", from: 1 } } });
+    expect((await loadSettingsStatus(now)).prompts.state).toBe("2 prompts changed");
   });
 
   it("finds a portal that failed in its last two searches", async () => {

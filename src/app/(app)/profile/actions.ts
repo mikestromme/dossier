@@ -8,7 +8,7 @@ import { CustomSectionCountsAs, CustomSectionFormat, JobStatus, LanguageLevel } 
 import { action, ActionError } from "@/lib/action";
 import { rewriteSectionOnDrafts } from "@/lib/custom-section-drafts";
 import { prisma } from "@/lib/prisma";
-import { fieldsFromBasics, inEntryOrder } from "@/lib/profile";
+import { fieldsFromBasics, inEntryOrder, LINK_LABEL_MAX, LINK_URL_MAX, MAX_LINKS } from "@/lib/profile";
 import { findOrCreateSkill, firstSort, nextSort } from "@/lib/profile-entries";
 import { discardProfileImports, importProfileJob } from "@/lib/jobs/import-profile";
 import { isPhotoDataUrl, PHOTO_KEY, PHOTO_MAX_LENGTH, PHOTO_ON_RESUMES_KEY } from "@/lib/photo";
@@ -41,13 +41,13 @@ export const saveBasics = action(
     email: text(320),
     phone: text(60),
     dob: z.union([z.literal(""), z.iso.date()]),
-    website: text(500),
     address: text(300),
     city: text(120),
     country: text(120),
-    linkedin: text(500),
     summary: text(5000),
     showAge: z.boolean(),
+    // Each with a label and an address (E36-1); one without an address isn't kept.
+    links: z.array(z.object({ label: text(LINK_LABEL_MAX), url: text(LINK_URL_MAX) })).max(MAX_LINKS),
   }),
   async ({ profileId, ...basics }) => {
     const before = await loadProfileName();

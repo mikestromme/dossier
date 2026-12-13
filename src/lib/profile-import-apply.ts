@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { citationText } from "@/lib/citation";
-import { isOwnBasic, sameName } from "@/lib/profile";
+import { isOwnBasic, sameName, basicsFromFields, linksFrom } from "@/lib/profile";
 import type { ImportedProfile, ImportMode } from "@/lib/profile-import";
 import { loadProfileSettings, saveProfileSettings } from "@/lib/profiles";
 
@@ -19,6 +19,12 @@ type Tx = Prisma.TransactionClient;
  * The shared basics and languages are merged either way: other profiles use
  * them too.
  */
+/** Whether two addresses are the same link: without the scheme, "www." and a slash at the end, whatever the case. */
+const sameLink = (a: string, b: string) => {
+  const bare = (url: string) => url.trim().toLowerCase().replace(/^[a-z][a-z\d+.-]*:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+  return bare(a) === bare(b);
+};
+
 export async function applyImportedProfile(db: PrismaClient, profileId: string, profile: ImportedProfile, mode: ImportMode): Promise<void> {
   const own = { where: { profileId } };
   await db.$transaction(
@@ -39,6 +45,14 @@ export async function applyImportedProfile(db: PrismaClient, profileId: string, 
       for (const [key, value] of Object.entries(profile.basics)) {
         if (isOwnBasic(key)) await tx.profile.update({ where: { id: profileId }, data: { [key]: value } });
         else await tx.profileField.upsert({ where: { key }, create: { key, value }, update: { value } });
+      }
+      // The file's links join the ones the profile has (E36-1): every profile shares them, so none is taken away.
+      if (profile.links.length > 0) {
+        const known = basicsFromFields(await tx.profileField.findMany({ where: { key: { in: ["links", "website", "linkedin"] } } })).links;
+        const added = profile.links.filter((link) => !known.some((other) => sameLink(other.url, link.url)));
+        const value = JSON.stringify(linksFrom([...known, ...added]));
+        await tx.profileField.upsert({ where: { key: "links" }, create: { key: "links", value }, update: { value } });
+        await tx.profileField.deleteMany({ where: { key: { in: ["website", "linkedin"] } } });
       }
 
       const skillIds = await applySkills(tx, profileId, profile);

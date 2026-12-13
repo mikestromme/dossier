@@ -155,25 +155,31 @@ function ThemeThumbnail({
   userName: string;
   onSelect: () => void;
 }) {
-  const { split, sidebarEnd, tintedSidebar, sideHeadings, centered, banner, onAccent, timeline } = resolveTheme(theme);
+  const { split, columns, sidebarEnd, tintedSidebar, darkSidebar, sideHeadings, centered, banner, onAccent, timeline, sheetBackground, nameStyle, ornaments, panelAccent } = resolveTheme(theme);
   const accent = { background: theme.accent };
+  // A large name (E35-8) is heavy and tight, in capitals where the theme sets them.
   const name = (
     <span
-      className={cn("truncate text-[11px] font-medium", centered && "text-center")}
+      className={cn(
+        nameStyle.large ? "line-clamp-2 text-[17px] leading-[0.95] font-extrabold tracking-tight" : "truncate text-[11px] font-medium",
+        nameStyle.large && nameStyle.uppercase && "uppercase",
+        centered && "text-center",
+      )}
       style={{ fontFamily: THEME_FONTS[theme.headFont].family, ...(banner && { color: onAccent }) }}
     >
       {userName}
     </span>
   );
+  const light = { background: "rgb(255 255 255 / 0.45)" };
   const sidebar = split && (
     <span
-      className={cn("flex flex-col gap-1", tintedSidebar && "-my-1 rounded-[2px] px-1 py-1")}
-      style={tintedSidebar ? { background: `color-mix(in srgb, ${theme.accent} 10%, #fff)` } : undefined}
+      className={cn("flex flex-col gap-1", tintedSidebar && "-my-1 rounded-[2px] px-1 py-1", darkSidebar && "self-start rounded-[5px] px-1.5 py-2")}
+      style={darkSidebar ? { background: "#1d1c1a" } : tintedSidebar ? { background: `color-mix(in srgb, ${theme.accent} 10%, #fff)` } : undefined}
     >
-      <Bar className="w-[70%]" style={accent} />
-      <Bar />
-      <Bar />
-      <Bar className="w-[60%]" />
+      <Bar className="w-[70%]" style={darkSidebar ? { background: panelAccent } : accent} />
+      <Bar style={darkSidebar ? light : undefined} />
+      <Bar style={darkSidebar ? light : undefined} />
+      <Bar className="w-[60%]" style={darkSidebar ? light : undefined} />
     </span>
   );
   const sketch = { accent, sideHeadings, timeline };
@@ -187,11 +193,15 @@ function ThemeThumbnail({
       <span
         aria-hidden
         className={cn(
-          // A sketch of a white page, in the documents' own ink, so it stays light in the dark scheme too.
-          "flex h-[150px] w-full flex-col gap-2 overflow-hidden rounded-control bg-white px-3 py-3.5 text-[#1d1c1a]",
+          // A sketch of the page, in the documents' own ink, so it stays light in the dark scheme too.
+          "relative flex h-[150px] w-full flex-col gap-2 overflow-hidden rounded-control bg-white px-3 py-3.5 text-[#1d1c1a]",
+          ornaments.edgeBar && "pl-5",
           active ? "ring-2 ring-primary" : "ring-1 ring-line-popover group-hover:ring-line-strong",
         )}
+        // The page's colour, and the bar down its edge (E35-8).
+        style={sheetBackground ? { background: sheetBackground } : undefined}
       >
+        {ornaments.edgeBar && <span className="absolute inset-y-2 left-0 w-[6px]" style={accent} />}
         {banner ? (
           <span className="-mx-1 flex flex-col rounded-[3px] px-2 py-1.5" style={accent}>
             {name}
@@ -199,13 +209,13 @@ function ThemeThumbnail({
         ) : (
           <>
             {name}
-            <span className="h-px opacity-60" style={accent} />
+            {!nameStyle.large && <span className="h-px opacity-60" style={accent} />}
           </>
         )}
         <span
           className={cn(
             "grid flex-1 gap-[7px]",
-            !split ? "grid-cols-1" : sidebarEnd ? "grid-cols-[1fr_30%]" : "grid-cols-[30%_1fr]",
+            !split ? "grid-cols-1" : columns ? "grid-cols-[42%_1fr]" : sidebarEnd ? "grid-cols-[1fr_30%]" : "grid-cols-[30%_1fr]",
           )}
         >
           {!sidebarEnd && sidebar}

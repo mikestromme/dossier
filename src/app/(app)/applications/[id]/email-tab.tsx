@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FileText } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 
@@ -35,6 +36,7 @@ export function EmailTab({
   notice,
   writing,
   onWrite,
+  aiReady = true,
   attachments,
   gmail,
   markAsSent,
@@ -54,6 +56,8 @@ export function EmailTab({
   writing: boolean;
   /** "Write the email" and "Rewrite". */
   onWrite: () => void;
+  /** Without an AI provider (E40-3), it says what writing the email needs instead of offering it. */
+  aiReady?: boolean;
   attachments: Attachments;
   /** Sending with Gmail (E15-2): who it sends from, and whether it went out that way before. */
   gmail?: { sender: GmailSender; sentBefore: boolean };
@@ -72,9 +76,18 @@ export function EmailTab({
             I&apos;ll write a short email to go with your resume and cover letter, to whoever the posting says to send applications
             to. Copy it into your mail app or open it there, and attach the PDFs.
           </p>
-          <Button className="mt-1" aria-disabled={writing || undefined} onClick={() => !writing && onWrite()}>
-            {writing ? "Writing the email…" : "Write the email"}
-          </Button>
+          {aiReady ? (
+            <Button className="mt-1" aria-disabled={writing || undefined} onClick={() => !writing && onWrite()}>
+              {writing ? "Writing the email…" : "Write the email"}
+            </Button>
+          ) : (
+            <p className="text-sm text-muted">
+              Writing it needs an AI provider.{" "}
+              <Link href="/settings?section=ai" className="font-medium text-ink underline underline-offset-2">
+                Choose one in Settings
+              </Link>
+            </p>
+          )}
         </div>
         {markAsSent && (
           <div className="mt-4 flex w-full max-w-[560px] flex-wrap items-center justify-between gap-3 text-meta text-muted">

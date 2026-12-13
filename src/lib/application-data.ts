@@ -233,6 +233,8 @@ export const trimmedSchema = z.array(
       index: z.number().int().min(0),
       /** Left out with "Leave out", not to fit the page limit. */
       byHand: z.literal(true).optional(),
+      /** Left out when the resume was tailored (E36-13): the profile has more of these than a resume carries, and this one fits the job less. */
+      lessRelevant: z.literal(true).optional(),
     }),
     z.object({ kind: z.literal("bullets"), unitId: z.string().min(1), label: z.string(), lines: z.array(z.string()).min(1) }),
   ]),

@@ -86,6 +86,29 @@
   }
 }
 
+/* Being dragged to another place in its section (E36-6): it stays where it is, dimmed, until it's let go. */
+.dragging .content {
+  opacity: 0.45;
+}
+
+.dragging::before {
+  background: var(--color-hover);
+}
+
+/* The toolbar stays while its handle is held, wherever the pointer goes, and the entries it passes over keep theirs hidden. */
+.dragging > .toolbar {
+  opacity: 1;
+}
+
+:global(body[data-dragging-entry]) .frame:not(.dragging) > .toolbar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+:global(body[data-dragging-entry]) .frame:not(.dragging):hover::before {
+  background: transparent;
+}
+
 .busy .content {
   opacity: 0.4;
   transition: opacity 0.2s;
@@ -115,6 +138,37 @@
 .frame:has(:focus-visible) > .toolbar {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* A section that takes entries (E36-7): "Add" at the end of its heading's line, while the pointer is on
+   the section and not on one of its parts, whose own toolbar sits there then, as it does while the
+   keyboard is in one of its parts. */
+.sectionFrame {
+  position: relative;
+}
+
+.sectionToolbar {
+  position: absolute;
+  top: calc(var(--u) * -3);
+  inset-inline-end: 4px;
+  z-index: 4;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+  direction: ltr;
+  zoom: calc(1 / var(--preview-scale, 1));
+}
+
+.sectionFrame:hover:not(:has(.frame:hover, .frame:focus-visible, .frame :focus-visible)) > .sectionToolbar,
+.sectionFrame > .sectionToolbar:has(:focus-visible),
+.sectionOpen > .sectionToolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:global(body[data-dragging-entry]) .sectionToolbar {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* In the margin before the unit, so it doesn't move the text. */

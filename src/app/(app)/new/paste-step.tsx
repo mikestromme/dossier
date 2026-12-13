@@ -40,7 +40,7 @@ export function PasteStep({
   onProfile,
   action,
   links,
-  alreadySent,
+  tracking,
   startFrom,
 }: {
   posting: string;
@@ -56,8 +56,8 @@ export function PasteStep({
   action: ReactNode;
   /** The text links under the box. */
   links: ReactNode;
-  /** The Already sent form, while it's open. */
-  alreadySent: ReactNode;
+  /** The Just track it form, while it's open (E40-1). */
+  tracking: ReactNode;
   startFrom: readonly StartFrom[];
 }) {
   return (
@@ -111,7 +111,7 @@ export function PasteStep({
       </div>
 
       <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-muted">{links}</div>
-      {alreadySent && <div className="mt-4">{alreadySent}</div>}
+      {tracking && <div className="mt-4">{tracking}</div>}
 
       {startFrom.length > 0 && (
         <section aria-labelledby="start-from" className="mt-10 flex flex-col gap-2">

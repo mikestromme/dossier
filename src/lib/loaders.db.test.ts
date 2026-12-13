@@ -50,6 +50,17 @@ describe("loadApplicationRows (E9-1)", () => {
     const all = await loadApplicationRows({ archived: true, sort: DEFAULT_SORT }, { now, quietDays: 7, timeZone: "Europe/Berlin" });
     expect(all.find((row) => row.company === "Quill & Co")).toMatchObject({ archived: true });
   });
+
+  it("marks one that's only tracked: no documents, and the AI never read its posting (E40-1)", async () => {
+    await prisma().application.create({ data: { company: "Northwind", role: "Designer", status: "DRAFT" } });
+    // Read by the AI and still being written: not only tracked.
+    await prisma().application.create({ data: { company: "Harbour Freight", role: "Designer", status: "DRAFT", extractedWith: "extract-posting@6" } });
+    const rows = await loadApplicationRows({ archived: false, sort: DEFAULT_SORT }, { now, quietDays: 7, timeZone: "Europe/Berlin" });
+    expect(rows.find((row) => row.company === "Northwind")).toMatchObject({ tracked: true, docs: { resume: false, letter: false } });
+    expect(rows.find((row) => row.company === "Harbour Freight")).toMatchObject({ tracked: false });
+    // The demo's own applications have documents.
+    expect(rows.find((row) => row.company === "Brightline Transit")).toMatchObject({ tracked: false });
+  });
 });
 
 describe("loadDocuments (E8-8)", () => {

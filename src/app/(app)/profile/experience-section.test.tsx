@@ -20,6 +20,7 @@ import {
 } from "./actions";
 import { ExperienceSection } from "./experience-section";
 import { parseYear } from "./month-year-field";
+import { AskedEntryProvider } from "./profile-id";
 
 vi.mock("./actions", () => ({
   attachNewSkill: vi.fn(),
@@ -115,6 +116,31 @@ describe("ExperienceSection", () => {
     await user.click(header(/Product Designer.*Fieldnote/));
     expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
     expect(screen.getByLabelText("Role")).toHaveValue("Product Designer");
+  });
+
+  it("starts with the role a link asked for open, and in view (E36-11)", () => {
+    // jsdom has no scrollIntoView of its own.
+    const scrolled: Element[] = [];
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value(this: Element) { scrolled.push(this); } });
+    render(
+      <AskedEntryProvider value="e2">
+        <Harness />
+      </AskedEntryProvider>,
+    );
+    expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
+    expect(screen.getByLabelText("Role")).toHaveValue("Product Designer");
+    expect(scrolled).toHaveLength(1);
+    expect(scrolled[0]).toContainElement(screen.getByLabelText("Role"));
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  });
+
+  it("opens nothing for an entry that isn't on this list", () => {
+    render(
+      <AskedEntryProvider value="gone">
+        <Harness />
+      </AskedEntryProvider>,
+    );
+    expect(screen.queryByRole("button", { expanded: true })).not.toBeInTheDocument();
   });
 
   it("autosaves edits and keeps a half-typed year out of the saved date", async () => {

@@ -102,10 +102,10 @@ test("an application gets a new section only when it's added", async ({ page }) 
   const line = resume.locator('[data-unit^="custom-line:"]');
   await expect(line).toContainText("Best Paper");
 
-  // Word for word: it can be edited or left out, not rewritten by the AI.
+  // Word for word: it can be edited or left out, and its link changed (E36-5), not rewritten by the AI.
   await page.keyboard.press("Escape");
   await line.hover();
-  await expect(line.getByRole("button")).toHaveText(["Edit", "Leave out"]);
+  await expect(line.getByRole("button")).toHaveText(["Edit", "Details", "Leave out"]);
 
   // Its own order, without changing the base resume's.
   await page.getByRole("button", { name: /^Sections/ }).click();
@@ -117,6 +117,49 @@ test("an application gets a new section only when it's added", async ({ page }) 
 
   await page.goto("/resume");
   await expect(page.getByRole("article", { name: "Resume" }).getByRole("heading", { name: "Awards" })).toBeVisible();
+});
+
+// The "Skills · …" line under each role and project (E36-3, public issue 151):
+// off in Settings → Documents for every resume, and one resume can differ.
+test("turns each entry's skills off in Settings, and back on for one resume", async ({ page }) => {
+  const lines = (name: string) => page.getByRole("article", { name }).locator("p", { hasText: /^Skills · / });
+  await page.goto("/resume");
+  await expect(lines("Resume").first()).toBeVisible();
+
+  await page.goto("/settings?section=documents");
+  await page.getByRole("switch", { name: "Show each entry's skills" }).click();
+  await expect(page.getByRole("switch", { name: "Show each entry's skills" })).toHaveAttribute("aria-checked", "false");
+  await page.waitForLoadState("networkidle");
+
+  await page.goto("/resume?panel=sections");
+  await expect(page.getByRole("article", { name: "Resume" })).toBeVisible();
+  await expect(lines("Resume")).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "Resume" }).getByRole("heading", { name: "Skills" })).toBeVisible();
+  const base = await extractText(await getDocumentProxy(new Uint8Array(await (await page.request.get("/api/pdf?doc=base")).body())), { mergePages: true });
+  expect(base.text).not.toContain("Skills · ");
+
+  // An application's resume follows it too, until its own Sections say otherwise.
+  await page.goto(url);
+  await expect(page.getByRole("article", { name: "Resume" })).toBeVisible();
+  await expect(lines("Resume")).toHaveCount(0);
+  await page.getByRole("button", { name: /^Sections/ }).click();
+  await page.getByRole("checkbox", { name: /^Show each entry's skills/ }).check();
+  await expect(lines("Resume").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.waitForLoadState("networkidle");
+  await page.reload();
+  await expect(lines("Resume").first()).toBeVisible();
+  const pdf = await page.request.get(`/api/pdf?doc=resume&application=${url.split("/").at(-1)}`);
+  expect((await extractText(await getDocumentProxy(new Uint8Array(await pdf.body())), { mergePages: true })).text).toContain("Skills · ");
+
+  // The Base resume still has none; back on in Settings for the specs after this one.
+  await page.goto("/resume");
+  await expect(page.getByRole("article", { name: "Resume" })).toBeVisible();
+  await expect(lines("Resume")).toHaveCount(0);
+  await page.goto("/settings?section=documents");
+  await page.getByRole("switch", { name: "Show each entry's skills" }).click();
+  await expect(page.getByRole("switch", { name: "Show each entry's skills" })).toHaveAttribute("aria-checked", "true");
+  await page.waitForLoadState("networkidle");
 });
 
 test("renames a heading on one resume, in the preview and the PDF, and back again (#339)", async ({ page }) => {

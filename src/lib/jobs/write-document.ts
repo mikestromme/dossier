@@ -8,15 +8,17 @@ import { getAiProvider } from "@/lib/ai";
 import { loadTaskOptions } from "@/lib/ai/task-options";
 import { tailorResume, writeCoverLetter } from "@/lib/ai/tasks";
 import { calendarDay } from "@/lib/application-documents";
-import { extractedOf, matchSchema, type Unit } from "@/lib/application-data";
+import { extractedOf, matchSchema, type Trimmed, type Unit } from "@/lib/application-data";
 import { documentLabels } from "@/lib/document-labels";
 import { documentLanguage } from "@/lib/document-language";
 import { updateDocuments } from "@/lib/document-units";
 import { saveVersion } from "@/lib/document-versions";
 import { newFrame, withFrame } from "@/lib/letter-frame";
 import { prisma } from "@/lib/prisma";
-import { loadFactTexts, loadProfile } from "@/lib/profile-data";
-import { sectionLayoutSchema, withoutSectionsOff } from "@/lib/resume-sections";
+import { profileOfApplication } from "@/lib/frozen-copy";
+import { loadFactTexts } from "@/lib/profile-data";
+import { chooseForResume } from "@/lib/resume-choice";
+import { linksAs, sectionLayoutSchema, withoutSectionsOff } from "@/lib/resume-sections";
 import { loadProfileSettings } from "@/lib/profiles";
 import { loadSettings } from "@/lib/settings-data";
 import { TONES } from "@/lib/tones";
@@ -49,7 +51,8 @@ export const writeDocumentJob = defineJob({
     const [provider, options, fullProfile, settings, facts] = await Promise.all([
       getAiProvider(),
       loadTaskOptions(),
-      loadProfile(application.profileId),
+      // From its own copy once it has one (E36-4), as Regenerate and the chat write.
+      profileOfApplication(application.frozen, application.profileId),
       loadSettings(),
       loadFactTexts(applicationId),
     ]);
@@ -66,10 +69,14 @@ export const writeDocumentJob = defineJob({
 
     let units: Unit[];
     let writtenWith: string;
+    // What tailoring leaves out of a resume as less relevant (E36-13); a letter has none.
+    let leftOut: Trimmed = [];
     if (kind === DocumentKind.RESUME) {
-      const resume = await tailorResume(provider, { profile, extracted, match, facts, posting, keepSkillOrder: own.skillOrder === "manual" }, taskOptions);
+      const choice = chooseForResume(profile, { extracted, match, posting }, { projects: own.projectsOnResume, items: own.sectionItemsOnResume });
+      const resume = await tailorResume(provider, { profile: choice.profile, extracted, match, facts, posting, keepSkillOrder: own.skillOrder === "manual" }, taskOptions);
       units = resume.data;
       writtenWith = resume.promptVersion;
+      leftOut = choice.trimmed;
     } else {
       const letter = await writeCoverLetter(provider, { profile, extracted, match, tone: application.tone, facts, posting }, taskOptions);
       const language = application.language || settings.docLanguage || extracted.language || "English";
@@ -84,6 +91,7 @@ export const writeDocumentJob = defineJob({
           dateFormat: settings.dateFormat,
           lang: documentLanguage(language, letter.data.map((unit) => unit.text).join(" ")).lang,
           labels: documentLabels(language),
+          links: linksAs(sections.success ? sections.data : own.resumeSections),
         }),
       );
       writtenWith = letter.promptVersion;
@@ -94,10 +102,13 @@ export const writeDocumentJob = defineJob({
       const detail = kind === DocumentKind.RESUME ? "the whole resume" : `the letter, in ${application.language || "English"} and a ${TONES[application.tone].label.toLowerCase()} tone`;
       await updateDocuments(
         applicationId,
-        async (documents) => {
+        async (documents, _tx, extras) => {
           documents[kind] = units;
+          // Written again, it's a new document: what was left out of the old one (E36-8) isn't left out of it,
+          // and a resume has what tailoring chose this time.
+          extras.trimmed[kind] = leftOut.length > 0 ? leftOut : null;
         },
-        { version: { cause: VersionCause.REGENERATED, detail } },
+        { version: { cause: VersionCause.REGENERATED, detail, writtenWith } },
       );
       // After, since updateDocuments checks the document wasn't changed meanwhile.
       await prisma.document.update({ where: { applicationId_kind: { applicationId, kind } }, data: { writtenWith } });
@@ -106,8 +117,9 @@ export const writeDocumentJob = defineJob({
 
     try {
       await prisma.$transaction(async (tx) => {
-        const document = await tx.document.create({ data: { applicationId, kind, units, themeId: own.baseThemeId, writtenWith } });
-        await saveVersion(tx, document.id, units, { cause: VersionCause.WRITTEN });
+        const document = await tx.document.create({ data: { applicationId, kind, units, themeId: own.baseThemeId, writtenWith, ...(leftOut.length > 0 ? { trimmed: leftOut } : {}) } });
+        // The first version knows what was left out, so going back to it brings that back too.
+        await saveVersion(tx, document.id, units, { cause: VersionCause.WRITTEN, writtenWith }, leftOut.length > 0 ? { trimmed: leftOut } : undefined);
       });
     } catch (error) {
       // Written meanwhile, by another click: that one stays.

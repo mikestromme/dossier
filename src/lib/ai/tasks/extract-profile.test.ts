@@ -8,6 +8,7 @@ import { extractProfile } from "./extract-profile";
 
 const RESUME = `John Doe
 Senior Product Designer · Utrecht, Netherlands · robin@example.com · +31 6 1234 5678
+linkedin.com/in/johndoe-example · johndoe.example.com
 Born 12 March 1990
 
 Experience
@@ -44,13 +45,18 @@ const answer = {
     email: "robin@example.com",
     phone: "+31 6 1234 5678",
     dob: "1990-03-12",
-    website: null,
     address: null,
     city: "Utrecht",
     country: "Netherlands",
-    linkedin: "",
     summary: null,
   },
+  // One without a label, one named by the model, one twice, and one the file doesn't have.
+  links: [
+    { label: null, url: "linkedin.com/in/johndoe-example" },
+    { label: "Portfolio", url: " johndoe.example.com " },
+    { label: "LinkedIn", url: "LinkedIn.com/in/johndoe-example" },
+    { label: "GitHub", url: "github.com/johndoe-example" },
+  ],
   skills: ["Figma", "Design systems", "User research", "figma"],
   languages: [
     { name: "Dutch", level: "NATIVE" },
@@ -122,7 +128,8 @@ describe("extractProfile (E4-10)", () => {
     const resume = "Morgan Ellis\nData Analyst\nPortland, Oregon\n\nEducation\nB.S. in Statistics, Oregon State University, 2021\n\nCertifications\nGoogle Data Analytics, Google, '23";
     const added = {
       ...answer,
-      basics: { ...answer.basics, name: "Morgan Ellis", headline: "Data Analyst", email: null, phone: null, dob: null, website: null, linkedin: null, summary: null, address: "Portland, Oregon", city: "Portland", country: "Oregon" },
+      basics: { ...answer.basics, name: "Morgan Ellis", headline: "Data Analyst", email: null, phone: null, dob: null, summary: null, address: "Portland, Oregon", city: "Portland", country: "Oregon" },
+      links: [],
       skills: [],
       languages: [],
       experience: [],
@@ -148,7 +155,7 @@ describe("extractProfile (E4-10)", () => {
   it("checks the answer: dates in range, levels, one of each skill, and names looked up in the resume", async () => {
     const provider = new MockProvider({ reply: () => answer });
     const { data, promptVersion } = await extractProfile(provider, { resume: RESUME, today: new Date("2026-09-29") }, options);
-    expect(promptVersion).toBe("extract-profile@7");
+    expect(promptVersion).toBe("extract-profile@8");
     // The levels are guessed, put in order, and shown to confirm (E24-3).
     expect(data.levels).toEqual({ from: "senior", to: "lead" });
     expect(data.basics).toEqual({
@@ -160,6 +167,12 @@ describe("extractProfile (E4-10)", () => {
       city: "Utrecht",
       country: "Netherlands",
     });
+    // The candidate's own links as the file writes them (E36-1): named after the site when the model gave no label, once each.
+    expect(data.links).toEqual([
+      { label: "LinkedIn", url: "linkedin.com/in/johndoe-example" },
+      { label: "Portfolio", url: "johndoe.example.com" },
+    ]);
+    expect(data.leftOut).toContain("Link “github.com/johndoe-example”: not in the file");
     // "Accessibility" comes from a role, and isn't in the resume.
     expect(data.skills).toEqual([
       { name: "Figma", found: true },

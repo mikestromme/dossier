@@ -114,13 +114,15 @@ describe("Settings → Job agent", () => {
     expect(form.getByLabelText("Level")).toHaveValue("senior");
     expect(form.getByLabelText("Up to")).toHaveValue("lead");
     expect(form.getByLabelText("Remote only")).toBeChecked();
-    // The user can change them.
+    // The user can change them, and say what it should pay at least, as a search in Positions does (E37-4).
     await user.selectOptions(form.getByLabelText("Up to"), "senior");
+    await user.type(form.getByLabelText("Pays at least"), "70000");
+    await user.click(form.getByLabelText("says no salary, keep it"));
     await user.type(form.getByLabelText("Search name"), "Go");
     vi.mocked(saveRecurringSearch).mockResolvedValueOnce({ ok: true, data: { ...search, id: "two", name: "Go", profileId: "backend" } });
     await user.click(form.getByRole("button", { name: "Save search" }));
     expect(saveRecurringSearch).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "Go", profileId: "backend", query: expect.objectContaining({ keywords: "Data scientist", place: "", experience: "senior", experienceTo: undefined, remoteOnly: true, radiusKm: null }) }),
+      expect.objectContaining({ name: "Go", profileId: "backend", query: expect.objectContaining({ keywords: "Data scientist", place: "", experience: "senior", experienceTo: undefined, remoteOnly: true, radiusKm: null, payMin: 70000, payNeedsSalary: true }) }),
     );
   });
 

@@ -23,6 +23,7 @@ const imported: ImportedProfile = {
   leftOut: [],
   levels: null,
   basics: { name: "John Doe", city: "Utrecht" },
+  links: [],
   skills: [
     { name: "figma", found: true },
     { name: "User research", found: true },
@@ -158,11 +159,41 @@ describe("applyImportedProfile (E4-10)", () => {
   });
 });
 
+describe("an imported resume's links (E36-1)", () => {
+  const stored = async () => (await prisma().profileField.findMany({ where: { key: { in: ["links", "website", "linkedin"] } }, orderBy: { key: "asc" } })).map(({ key, value }) => [key, value]);
+
+  it("join the profile's links, once each, with the two fields from before 1.16 turned into links", async () => {
+    await prisma().profileField.createMany({ data: [{ key: "website", value: "example.com" }, { key: "linkedin", value: "https://www.linkedin.com/in/johndoe-example/" }] });
+    await applyImportedProfile(
+      prisma(),
+      TEST_PROFILE_ID,
+      { ...imported, links: [{ label: "LinkedIn", url: "linkedin.com/in/johndoe-example" }, { label: "GitHub", url: "github.com/johndoe-example" }] },
+      "merge",
+    );
+    expect(await stored()).toEqual([
+      [
+        "links",
+        JSON.stringify([
+          { label: "Website", url: "example.com" },
+          { label: "LinkedIn", url: "https://www.linkedin.com/in/johndoe-example/" },
+          { label: "GitHub", url: "github.com/johndoe-example" },
+        ]),
+      ],
+    ]);
+  });
+
+  it("leave the links alone when the file has none", async () => {
+    await prisma().profileField.create({ data: { key: "website", value: "example.com" } });
+    await applyImportedProfile(prisma(), TEST_PROFILE_ID, imported, "replace");
+    expect(await stored()).toEqual([["website", "example.com"]]);
+  });
+});
+
 describe("sections the user made (#298)", () => {
   it("stay when the profile is replaced, since a resume can't bring them back", async () => {
     await prisma().customSection.create({ data: { profileId: TEST_PROFILE_ID, id: "s1", title: "Awards", items: { create: { title: "Best Paper" } } } });
     await prisma().experience.create({ data: { profileId: TEST_PROFILE_ID, role: "Old" } });
-    await applyImportedProfile(prisma(), TEST_PROFILE_ID, { basics: {}, skills: [], languages: [], experience: [], projects: [], education: [], certifications: [], publications: [], references: [] } as never, "replace");
+    await applyImportedProfile(prisma(), TEST_PROFILE_ID, { basics: {}, links: [], skills: [], languages: [], experience: [], projects: [], education: [], certifications: [], publications: [], references: [] } as never, "replace");
     expect(await prisma().experience.count()).toBe(0);
     expect(await prisma().customItem.count()).toBe(1);
   });

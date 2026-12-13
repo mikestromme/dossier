@@ -11,6 +11,7 @@ import { sourceIdSchema } from "@/lib/job-search/search";
 import { savedPortalKeys } from "@/lib/job-search/config";
 import { decryptSecret, JOB_SOURCE_KEY } from "@/lib/secrets";
 import { settingsFromRows } from "@/lib/settings";
+import { themeLooksSchema } from "@/lib/theme-file";
 import { appVersion } from "@/lib/version";
 import { workplaceFrom } from "@/lib/profile-workplace";
 
@@ -24,15 +25,15 @@ import { workplaceFrom } from "@/lib/profile-workplace";
 // behind: they belong to the server or the mailbox, not the user's data.
 
 export const EXPORT_FORMAT = "dossier-export";
-/** Bump when the file's shape changes; imports refuse versions they don't know. 2 added Find jobs' postings and keys (E14-9), 3 projects (PRO-13) and the job agent (E16), 4 facts (PRO-14, APP-15), 5 publications (#218), the profile photo's theme and application options (#224) and Startups (#222), 6 the line about a role's company (#257), 7 skill groups (#280), 8 certifications (#293) and volunteering (#294), 9 resume section order (#297), custom sections (#298) and what sent applications were sent with (#299), and the board's order (public issue 60), 10 the tailored resume's score (#370), 11 the job agent's recurring searches and which found each candidate (public PR 61), 12 the positions library and the portals (E22, E23), 13 several profiles (E24-1), 14 the gaps the user doesn't have (E30-5), 15 interview rounds, offers and drafted messages (E30-6, E30-7, E30-8), 16 the job agent's coverage per candidate and why it skipped one (E32-2, E32-5). */
-export const EXPORT_SCHEMA_VERSION = 16;
+/** Bump when the file's shape changes; imports refuse versions they don't know. 2 added Find jobs' postings and keys (E14-9), 3 projects (PRO-13) and the job agent (E16), 4 facts (PRO-14, APP-15), 5 publications (#218), the profile photo's theme and application options (#224) and Startups (#222), 6 the line about a role's company (#257), 7 skill groups (#280), 8 certifications (#293) and volunteering (#294), 9 resume section order (#297), custom sections (#298) and what sent applications were sent with (#299), and the board's order (public issue 60), 10 the tailored resume's score (#370), 11 the job agent's recurring searches and which found each candidate (public PR 61), 12 the positions library and the portals (E22, E23), 13 several profiles (E24-1), 14 the gaps the user doesn't have (E30-5), 15 interview rounds, offers and drafted messages (E30-6, E30-7, E30-8), 16 the job agent's coverage per candidate and why it skipped one (E32-2, E32-5), 17 the themes' new looks (E35-2) and the links in Basics, a "links" row among the profile's fields in place of "website" and "linkedin" (E36-1). */
+export const EXPORT_SCHEMA_VERSION = 17;
 /** The versions imports can read. */
-export const EXPORT_SCHEMA_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+export const EXPORT_SCHEMA_VERSIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 /** The setting that holds the encrypted API key, which only this server can read. */
 const API_KEY_SETTING = "apiKeyEnc";
 /** The settings that hold encrypted keys, which only this server can read: never exported as they are. */
-export const SECRET_SETTINGS: readonly string[] = [API_KEY_SETTING, "jsearchKeyEnc", "adzunaKeyEnc", "portalKeysEnc", ...SCORER_KEY_SETTINGS];
+export const SECRET_SETTINGS: readonly string[] = [API_KEY_SETTING, "jsearchKeyEnc", "adzunaKeyEnc", "portalKeysEnc", "scoringApiKeyEnc", ...SCORER_KEY_SETTINGS];
 /** The settings that belong to this install rather than its data (the usage ping's and its consent, the update check's, the Google client and the browser's time zone): never exported, and kept by an import. */
 export const INSTALL_SETTINGS: readonly string[] = [
   "usagePingId",
@@ -53,6 +54,8 @@ export const INSTALL_SETTINGS: readonly string[] = [
   "latestVersionUrl",
   // The AI connection test's last result (E34-1): this server's, against its own provider.
   "aiTest",
+  // When scoring last couldn't reach its model (E37-2): this server's trouble, not the data's.
+  "scoringUnreachable",
   "updateCheckDay",
   "updateDismissed",
   "announcementFeed",
@@ -210,6 +213,8 @@ const theme = z.object({
   /** Absent before 1.9.0 (#224). */
   photoShape: z.enum(PhotoShape).optional(),
   photoPosition: z.enum(PhotoPosition).optional(),
+  /** Absent before 1.16 (E35-2); each has what themes had before as its default. */
+  ...themeLooksSchema,
   createdAt: date,
   updatedAt: date,
 });
@@ -235,7 +240,7 @@ const document = z.object({
   trimmed: z.unknown().nullable().optional(),
   /** Earlier versions (E8-10); absent in older files. */
   versions: z
-    .array(z.object({ id: text, units: z.unknown(), cause: z.enum(VersionCause), detail: text, createdAt: date }))
+    .array(z.object({ id: text, units: z.unknown(), cause: z.enum(VersionCause), detail: text, /** What the units don't say (E36-9); absent before 1.16. */ state: z.unknown().nullable().optional(), /** The prompt version that wrote it (E39-4); absent before 1.16. */ writtenWith: text.nullable().optional(), createdAt: date }))
     .optional(),
   updatedAt: date,
 });
@@ -284,7 +289,8 @@ const application = z.object({
   /** "Anything I should know?" in files before version 4; read as the application's first fact. */
   userNote: text.optional(),
   language: text,
-  followThemeLayout: z.boolean(),
+  /** Null since 1.16: the theme decides (E35-10). */
+  followThemeLayout: z.boolean().nullable(),
   /** Absent before 1.9.0, which follows the profile (#224). */
   showPhoto: z.boolean().nullable().optional(),
   /** Its own section order (#297); absent in files before version 9, which follow the base resume. */
@@ -422,6 +428,11 @@ const posting = z.object({
   place: text,
   remote: z.boolean().nullable(),
   salary: text,
+  /** The salary as numbers, a year (E37-3); absent in files from before it, which are read from the text. */
+  salaryMin: int.nullable().optional(),
+  salaryMax: int.nullable().optional(),
+  salaryCurrency: text.optional(),
+  salaryPeriod: text.optional(),
   postedAt: optionalDate,
   url: text,
   via: text,
@@ -429,6 +440,8 @@ const posting = z.object({
   complete: z.boolean(),
   savedAt: optionalDate,
   dismissedAt: optionalDate,
+  /** From version 17 (E38-4): why it was dismissed. */
+  dismissReason: text.optional(),
   applicationId: text.nullable(),
   /** From version 12 (E22-5); before, every posting in a file was kept, so seen, and last found when it was kept. */
   lastFoundAt: optionalDate.optional(),
@@ -463,7 +476,7 @@ const postingSearch = z.object({
 /** An export file as read back (E10-6). */
 export const exportSchema = z.object({
   format: z.literal(EXPORT_FORMAT),
-  schemaVersion: z.literal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+  schemaVersion: z.literal([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]),
   appVersion: text,
   exportedAt: date,
   /** From version 13 (E24-1): every profile; the rows below say whose they are. Before, one profile, made from the headline, summary and Base resume settings. */

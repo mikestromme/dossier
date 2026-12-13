@@ -1,12 +1,14 @@
 import { z } from "zod";
 
 import { AiProvider, Creativity, DateFormat, PaperSize, Tone } from "@/generated/prisma/enums";
+import { EMPLOYERS_MOST } from "@/lib/job-search/employers";
 import { announcementFeedSchema } from "@/lib/announcements/contract";
 import { JOB_SOURCES, JSEARCH_HOSTS } from "@/lib/job-search/search";
 import { setupGuideSchema } from "@/lib/setup-guide";
 import { SCORERS } from "@/lib/scoring/scorers";
 import { startupsRefreshSchema } from "@/lib/startups/types";
 import { AGENT_MAX_SLOTS_PER_RUN } from "@/lib/agent/limits";
+import { guidanceSettingSchema } from "@/lib/ai/guidance";
 import { AI_TIMEOUT_LIMITS } from "@/lib/ai/provider-options";
 import { COVERS, coversFromScore, type Covers } from "@/lib/posting-coverage";
 
@@ -110,7 +112,7 @@ const agentSearchRunSchema = z.object({
   /** Since E22-8: the search it ran as, with what it found (Positions → Found by the agent). */
   postingSearchId: z.string().optional(),
   /** Since E22-8: each portal it asked, how many it found, and what went wrong. */
-  portals: z.array(z.object({ id: z.string(), status: z.string(), found: z.number().int().min(0), message: z.string().nullable() })).optional(),
+  portals: z.array(z.object({ id: z.string(), status: z.string(), found: z.number().int().min(0), message: z.string().nullable(), /** Left out by the employer list (#236). */ employers: z.number().int().min(0).optional() })).optional(),
 });
 export type AgentSearchRun = z.infer<typeof agentSearchRunSchema>;
 const agentRunSchema = z.object({
@@ -152,6 +154,14 @@ const settingsSchema = z.object({
   apiKeyEnc: z.string().nullable().catch(null),
   /** How long one AI request may take, in seconds (public issue 118); null for DOSSIER_AI_TIMEOUT_SECONDS's, or the provider's own. */
   aiTimeoutSeconds: z.coerce.number().int().min(AI_TIMEOUT_LIMITS.min).max(AI_TIMEOUT_LIMITS.max).nullable().catch(null),
+  /** "Thinking" (E37-7, public issue 181): as the server decides, or Off, for an OpenAI-compatible server or a local model that speaks its API. */
+  aiThinking: z.enum(["auto", "off"]).catch("auto"),
+  // An optional second provider for scoring only (public issue 170): on when scoringProvider is set.
+  scoringProvider: z.enum(AiProvider).nullable().catch(null),
+  scoringBaseUrl: z.string().nullable().catch(null),
+  scoringModel: z.string().nullable().catch(null),
+  /** Encrypted for scoring only (SCORING_AI_KEY); never sent to the client. */
+  scoringApiKeyEnc: z.string().nullable().catch(null),
   creativity: z.enum(Creativity).catch(Creativity.BALANCED),
   /** "Never invent experience" (SET-4). */
   strict: flag(true),
@@ -164,8 +174,12 @@ const settingsSchema = z.object({
   docLanguage: z.string().nullable().catch(null),
   /** Languages added with "Other language…", kept in the list. */
   customLanguages: stringList.catch([]),
+  /** The guidance the user changed for the prompts that write (E39-2), by prompt; Dossier's own where there's none. */
+  guidance: json(guidanceSettingSchema).catch({}),
   fileNamePattern: z.string().catch("{name} – {company} – {doc}"),
   includeRefs: flag(false),
+  /** Each role's and project's "Skills · …" line on resumes (E36-3, public issue 151); a resume can say otherwise in its Sections. */
+  entrySkills: flag(true),
   /** What New application writes unless chosen there (#367). */
   documentsToWrite: z.enum(DOCUMENTS_TO_WRITE).catch("both"),
   nightlyBackup: flag(true),
@@ -206,6 +220,8 @@ const settingsSchema = z.object({
   portalWithdrawalsKept: json(z.record(z.string(), z.string())).catch({}),
   /** Days before an untouched posting moves to the Archive (E22-7). */
   archiveAfterDays: z.coerce.number().refine(isArchiveDays).catch(DEFAULT_ARCHIVE_DAYS),
+  /** "Leave out these employers" in Settings → Job search (#236): names whose postings no search brings and Positions hides. */
+  excludedEmployers: json(z.array(z.string().min(1).max(100)).max(EMPLOYERS_MOST)).catch([]),
   // Before E22-3: one source and a key per source. Read until they're moved
   // into `portals` once (moveJobSettings in src/lib/job-search/config.ts),
   // and from older exports.
@@ -256,6 +272,11 @@ const settingsSchema = z.object({
   latestVersion: z.string().nullable().catch(null),
   /** The AI connection test's last result (E34-1), for the provider, address and model it tested; install-only. */
   aiTest: json(aiTestSchema).nullable().catch(null),
+  /**
+   * Set when a score last failed because its model couldn't be reached (E37-2), with what was said, and cleared by
+   * the next score that works: Settings doesn't say Scoring is on while it can't run. Install-only.
+   */
+  scoringUnreachable: json(z.object({ at: z.iso.datetime(), message: z.string().max(600) })).nullable().catch(null),
   latestVersionUrl: z.string().nullable().catch(null),
   updateCheckDay: z.string().nullable().catch(null),
   updateDismissed: z.string().nullable().catch(null),

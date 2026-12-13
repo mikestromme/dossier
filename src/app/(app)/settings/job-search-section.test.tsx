@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobSource } from "@/lib/job-search/search";
 import { SOURCE_INFO, type JobKeyState, type JobSearchSettingsView, type PortalView } from "@/lib/job-search/sources";
 
-import { browsePortals, installFromCatalog, keepWithdrawnPortal, updatePortal, installPortalConfig, previewPortal, removePortal, savePortalField, savePortalKey, setPortalOn, testPortal, updateSettings } from "./actions";
+import { browsePortals, installFromCatalog, installPortalConfig, keepWithdrawnPortal, previewPortal, removePortal, saveExcludedEmployers, savePortalField, savePortalKey, setPortalOn, testPortal, updatePortal, updateSettings } from "./actions";
 import { PortalCatalog } from "./browse-portals";
 import { JobSearchSection } from "./job-search-section";
 
@@ -22,6 +22,7 @@ vi.mock("./actions", () => ({
   installFromCatalog: vi.fn(),
   updatePortal: vi.fn(),
   keepWithdrawnPortal: vi.fn(),
+  saveExcludedEmployers: vi.fn(),
 }));
 vi.mock("@/components/toast", () => ({ toast: vi.fn(), toastResult: (result: unknown) => result }));
 
@@ -165,6 +166,29 @@ describe("JobSearchSection", () => {
     await userEvent.selectOptions(days, "90");
     expect(updateSettings).toHaveBeenCalledWith({ archiveAfterDays: 90 });
     expect(days).toHaveValue("90");
+  });
+
+  it("keeps a list of employers to leave out, empty to start, saved when the field is left as the list that's kept (#236)", async () => {
+    vi.mocked(saveExcludedEmployers).mockResolvedValue({ ok: true, data: { employers: ["Deloitte", "KPMG"] } });
+    render(<JobSearchSection initial={viewOf()} />);
+    const field = screen.getByRole("textbox", { name: "Leave out these employers" });
+    expect(field).toHaveValue("");
+    expect(field).toHaveAccessibleDescription(/One name a line, up to 100\. Their postings are left out of every search.*what you saved or applied for stays\./);
+    await userEvent.type(field, "Deloitte\n  KPMG \ndeloitte");
+    expect(saveExcludedEmployers).not.toHaveBeenCalled();
+    await userEvent.tab();
+    expect(saveExcludedEmployers).toHaveBeenCalledWith({ text: "Deloitte\n  KPMG \ndeloitte" });
+    // Each name once, as the server kept them.
+    await waitFor(() => expect(field).toHaveValue("Deloitte\nKPMG"));
+    // Left as it is, nothing is saved again.
+    await userEvent.click(field);
+    await userEvent.tab();
+    expect(saveExcludedEmployers).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts from the list that's saved", () => {
+    render(<JobSearchSection initial={viewOf()} excludedEmployers={["Deloitte", "Ernst & Young"]} />);
+    expect(screen.getByRole("textbox", { name: "Leave out these employers" })).toHaveValue("Deloitte\nErnst & Young");
   });
 
 });

@@ -10,6 +10,8 @@ import {
   experienceMonths,
   inEntryOrder,
   fieldsFromBasics,
+  linkLabel,
+  linksFrom,
   filledBasics,
   formatDateRange,
   formatMonthYear,
@@ -112,7 +114,7 @@ describe("basics", () => {
   };
 
   it("counts filled required fields, ignoring whitespace", () => {
-    expect(BASICS_FIELDS).toHaveLength(11);
+    expect(BASICS_FIELDS).toHaveLength(9);
     expect(filledBasics(empty)).toBe(0);
     expect(filledBasics({ ...empty, name: "Jane", email: "jane.doe@example.com", city: "  " })).toBe(2);
   });
@@ -162,7 +164,7 @@ describe("profile strength", () => {
 });
 
 describe("nextMissing (E33-1)", () => {
-  const basics = { ...(Object.fromEntries(BASICS_FIELDS.map((field) => [field, ""])) as Record<(typeof BASICS_FIELDS)[number], string>), showAge: false };
+  const basics = { ...(Object.fromEntries(BASICS_FIELDS.map((field) => [field, ""])) as Record<(typeof BASICS_FIELDS)[number], string>), showAge: false, links: [] };
   const full = { ...basics, name: "L", headline: "h", email: "e", city: "c", country: "n", summary: "s" };
   const role = (bullets: string, volunteering = false) => ({ bullets, volunteering }) as never;
   const profile = (over: object) => ({ basics: full, experience: [role("Led it")], education: [{} as never], skills: [{} as never], ...over });
@@ -182,12 +184,55 @@ describe("nextMissing (E33-1)", () => {
   });
 });
 
+describe("links (E36-1)", () => {
+  it("names a link after its site, or calls it a website", () => {
+    expect(linkLabel("linkedin.com/in/janedoe-example")).toBe("LinkedIn");
+    expect(linkLabel("https://www.GitHub.com/janedoe-example")).toBe("GitHub");
+    expect(linkLabel("nl.linkedin.com/in/janedoe-example")).toBe("LinkedIn");
+    expect(linkLabel("scholar.google.com/citations?user=x")).toBe("Google Scholar");
+    expect(linkLabel("example.com")).toBe("Website");
+    // The end of the host decides, not any part of the address.
+    expect(linkLabel("notgithub.com/github.com")).toBe("Website");
+    expect(linkLabel("")).toBe("Website");
+  });
+
+  it("reads the stored list: trimmed, named, without empty addresses, eight at most", () => {
+    expect(linksFrom(JSON.stringify([{ label: " Code ", url: " github.com/janedoe-example " }, { label: "", url: "example.com" }, { label: "Empty", url: " " }]))).toEqual([
+      { label: "Code", url: "github.com/janedoe-example" },
+      { label: "Website", url: "example.com" },
+    ]);
+    expect(linksFrom(Array.from({ length: 12 }, (_, index) => ({ label: "Site", url: `example.com/${index}` })))).toHaveLength(8);
+    expect(linksFrom("not json")).toEqual([]);
+    expect(linksFrom([null, 3, { url: 4 }])).toEqual([]);
+    expect(linksFrom(undefined)).toEqual([]);
+  });
+
+  it("takes Website and LinkedIn from before 1.16 as the first two links, unless there's a list", () => {
+    const before = { website: "example.com", linkedin: " linkedin.com/in/janedoe-example " };
+    expect(linksFrom(undefined, before)).toEqual([
+      { label: "Website", url: "example.com" },
+      { label: "LinkedIn", url: "linkedin.com/in/janedoe-example" },
+    ]);
+    expect(linksFrom(undefined, { website: "", linkedin: "linkedin.com/in/janedoe-example" })).toEqual([{ label: "LinkedIn", url: "linkedin.com/in/janedoe-example" }]);
+    // Once the list is stored, it's the whole truth, even when it's empty.
+    expect(linksFrom("[]", before)).toEqual([]);
+  });
+
+  it("stores the list as one row, and clears the two rows it replaces", () => {
+    const basics = { ...(Object.fromEntries(BASICS_FIELDS.map((field) => [field, ""])) as Record<(typeof BASICS_FIELDS)[number], string>), showAge: false, links: [{ label: "Code", url: "github.com/janedoe-example" }] };
+    expect(fieldsFromBasics(basics)).toMatchObject({ links: '[{"label":"Code","url":"github.com/janedoe-example"}]', website: null, linkedin: null });
+    expect(fieldsFromBasics({ ...basics, links: [] }).links).toBeNull();
+    expect(basicsFromFields([{ key: "links", value: fieldsFromBasics(basics).links! }, { key: "website", value: "old.example.com" }]).links).toEqual(basics.links);
+  });
+});
+
 describe("stored basics", () => {
   const basics = {
     ...(Object.fromEntries(BASICS_FIELDS.map((field) => [field, ""])) as Record<(typeof BASICS_FIELDS)[number], string>),
     name: "Jane Doe",
     dob: "1992-04-18",
     showAge: true,
+    links: [],
   };
 
   it("stores filled-in fields as text and marks empty ones for removal", () => {

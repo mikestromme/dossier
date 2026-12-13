@@ -112,6 +112,85 @@ describe("OpenAICompatibleProvider", () => {
     expect(requests[0].body).toMatchObject({ response_format: { type: "json_schema", json_schema: { name: "person", strict: true } } });
   });
 
+  describe("Thinking: Off (E37-7, public issue 181)", () => {
+    // Each its own address: what a server refuses is remembered per address and model.
+    const thinkingOff = (host: string, kind: "OPENAI" | "LOCAL" = "OPENAI") => new OpenAICompatibleProvider(kind, `https://${host}/v1`, kind === "OPENAI" ? "sk" : null, "thinker", 60_000, undefined, "off");
+    const instructions = (body: unknown) => {
+      const sent = body as Record<string, unknown>;
+      return Object.fromEntries(["reasoning_effort", "chat_template_kwargs", "thinking"].filter((name) => name in sent).map((name) => [name, sent[name]]));
+    };
+
+    it("tells the server not to think, in each form a server may understand", async () => {
+      const requests = stubFetch(() => openaiChat("Hello!"));
+      expect(await thinkingOff("lenient.example").complete(ask)).toBe("Hello!");
+      expect(instructions(requests[0].body)).toEqual({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false }, thinking: { type: "disabled" } });
+      // A local model that speaks the OpenAI API gets the same.
+      expect(await thinkingOff("llama.example", "LOCAL").complete(ask)).toBe("Hello!");
+      expect(instructions(requests[1].body)).toHaveProperty("chat_template_kwargs");
+    });
+
+    it("sends none of them while it's Automatic, as before", async () => {
+      const requests = stubFetch(() => openaiChat("Hello!"));
+      await new OpenAICompatibleProvider("OPENAI", "https://auto.example/v1", "sk", "thinker", 60_000).complete(ask);
+      await new OpenAICompatibleProvider("OPENAI", "https://auto.example/v1", "sk", "thinker", 60_000, undefined, "auto").complete(ask);
+      for (const request of requests) expect(instructions(request.body)).toEqual({});
+    });
+
+    it("drops an instruction the server refuses by name, keeps the others, and remembers", async () => {
+      const requests = stubFetch(({ body }) => {
+        const sent = body as Record<string, unknown>;
+        if ("chat_template_kwargs" in sent) return json({ error: { message: "Unrecognized request argument supplied: chat_template_kwargs" } }, { status: 400 });
+        if ("thinking" in sent) return json({ error: { message: "Unknown parameter: 'thinking'." } }, { status: 400 });
+        return openaiChat("Hello!");
+      });
+      const provider = thinkingOff("strict.example");
+      expect(await provider.complete(ask)).toBe("Hello!");
+      expect(instructions(requests.at(-1)!.body)).toEqual({ reasoning_effort: "none" });
+      // Two refusals the first time, none the second.
+      expect(requests).toHaveLength(3);
+      expect(await provider.complete(ask)).toBe("Hello!");
+      expect(requests).toHaveLength(4);
+      expect(instructions(requests[3].body)).toEqual({ reasoning_effort: "none" });
+    });
+
+    it("drops the effort when the server doesn't take that value", async () => {
+      const requests = stubFetch(({ body }) =>
+        "reasoning_effort" in (body as object) ? json({ error: { message: "Unsupported value: 'reasoning_effort' does not support 'none' with this model." } }, { status: 400 }) : openaiChat("Hello!"),
+      );
+      expect(await thinkingOff("effort.example").complete(ask)).toBe("Hello!");
+      expect(instructions(requests.at(-1)!.body)).toEqual({ chat_template_kwargs: { enable_thinking: false }, thinking: { type: "disabled" } });
+    });
+
+    it("asks once without any of them when the server refuses in words it doesn't know, and from then on", async () => {
+      const requests = stubFetch(({ body }) => (Object.keys(instructions(body)).length > 0 ? json({ error: { message: "Extra inputs are not permitted" } }, { status: 422 }) : openaiChat("Hello!")));
+      const provider = thinkingOff("pydantic.example");
+      expect(await provider.complete(ask)).toBe("Hello!");
+      expect(requests).toHaveLength(2);
+      expect(instructions(requests[1].body)).toEqual({});
+      await provider.complete(ask);
+      expect(requests).toHaveLength(3);
+      expect(instructions(requests[2].body)).toEqual({});
+    });
+
+    it("keeps its instructions when a refusal is about something else: the retry fails the same way, and nothing is forgotten", async () => {
+      let refuse = true;
+      const requests = stubFetch(() => (refuse ? json({ error: { message: "The request is malformed." } }, { status: 400 }) : openaiChat("Hello!")));
+      const provider = thinkingOff("broken.example");
+      await expect(provider.complete(ask)).rejects.toMatchObject({ kind: "provider" });
+      // Once with, once without.
+      expect(requests).toHaveLength(2);
+      refuse = false;
+      expect(await provider.complete(ask)).toBe("Hello!");
+      expect(instructions(requests[2].body)).toEqual({ reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false }, thinking: { type: "disabled" } });
+    });
+
+    it("doesn't ask again for an input that's too long", async () => {
+      const requests = stubFetch(() => json({ error: { message: "This model's maximum context length is 8192 tokens." } }, { status: 400 }));
+      await expect(thinkingOff("long.example").complete(ask)).rejects.toMatchObject({ kind: "too-long" });
+      expect(requests).toHaveLength(1);
+    });
+  });
+
   it("drops what a model refuses, once, and remembers it", async () => {
     const requests = stubFetch(({ body }) => {
       const sent = body as Record<string, unknown>;

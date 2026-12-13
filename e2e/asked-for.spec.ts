@@ -14,14 +14,21 @@ async function expectAccessible(page: Page) {
   expect(violations.filter((violation) => violation.impact === "serious" || violation.impact === "critical").map((violation) => violation.id)).toEqual([]);
 }
 
-/** A saved posting scored for the profile, asking for these skills. */
+let scoredSoFar = 0;
+
+/**
+ * A saved posting scored for the profile, asking for these skills. Each is
+ * scored a second after the one before, so "newest first" never ties: two
+ * inserts in the same millisecond would, since the column keeps milliseconds.
+ */
 async function scored(id: string, company: string, skills: [string, boolean][]) {
   await sql(`INSERT INTO "Posting" (id, source, "externalId", company, title, "savedAt", "updatedAt") VALUES ($1, 'JSEARCH', $1, $2, 'Product Designer', now(), now())`, [id, company]);
   const [{ id: profileId }] = await sql<{ id: string }>(`SELECT id FROM "Profile" ORDER BY sort, "createdAt" LIMIT 1`);
   const requirements = skills.map(([skill, covered], index) => ({ text: `Line ${index}`, mustHave: true, covered, evidence: null, skill }));
+  const at = new Date(Date.now() - 10 * 60_000 + scoredSoFar++ * 1000);
   await sql(
-    `INSERT INTO "PostingScore" (source, "externalId", "profileId", score, reasons, "redFlags", "scoredWith", breakdown, "updatedAt") VALUES ('JSEARCH', $1, $2, 70, '[]', '[]', 'score-posting@3', $3, now())`,
-    [id, profileId, JSON.stringify({ factors: [], cap: null, requirements })],
+    `INSERT INTO "PostingScore" (source, "externalId", "profileId", score, reasons, "redFlags", "scoredWith", breakdown, "updatedAt") VALUES ('JSEARCH', $1, $2, 70, '[]', '[]', 'score-posting@3', $3, $4)`,
+    [id, profileId, JSON.stringify({ factors: [], cap: null, requirements }), at],
   );
 }
 

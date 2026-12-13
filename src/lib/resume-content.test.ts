@@ -9,28 +9,43 @@ const today = new Date(2026, 8, 28);
 
 describe("contactItems", () => {
   const { basics } = demoProfile();
+  const texts = (items: { text: string }[]) => items.map((item) => item.text);
 
-  it("lists email, phone, city and country, website and LinkedIn", () => {
+  it("lists email, phone, city and country, then each link as what it's called, opening its address (E36-2)", () => {
     expect(contactItems(basics, today)).toEqual([
-      "jane.doe@example.com",
-      "+31 6 1234 5678",
-      "Rotterdam, Netherlands",
-      "example.com",
-      "linkedin.com/in/janedoe-example",
+      { text: "jane.doe@example.com", href: "mailto:jane.doe@example.com" },
+      { text: "+31 6 1234 5678", href: null },
+      { text: "Rotterdam, Netherlands", href: null },
+      { text: "Website", href: "https://example.com/", address: "example.com" },
+      { text: "LinkedIn", href: "https://linkedin.com/in/janedoe-example", address: "linkedin.com/in/janedoe-example" },
+    ]);
+  });
+
+  it("shows links as their short addresses when the resume asks for that; the email is always the address", () => {
+    expect(contactItems(basics, today, undefined, "address")).toEqual([
+      { text: "jane.doe@example.com", href: "mailto:jane.doe@example.com" },
+      { text: "+31 6 1234 5678", href: null },
+      { text: "Rotterdam, Netherlands", href: null },
+      { text: "example.com", href: "https://example.com/" },
+      { text: "linkedin.com/in/janedoe-example", href: "https://linkedin.com/in/janedoe-example" },
+    ]);
+  });
+
+  it("shows an address that opens nothing as it's typed, whatever it's called", () => {
+    const odd = { ...basics, links: [{ label: "Portfolio", url: "ask me" }, { label: " ", url: "https://www.example.com/work/" }] };
+    expect(contactItems(odd, today).slice(-2)).toEqual([
+      { text: "ask me", href: null },
+      { text: "example.com/work", href: "https://www.example.com/work/" },
     ]);
   });
 
   it("adds the age only when show-age is on", () => {
-    expect(contactItems({ ...basics, showAge: true }, today).at(-1)).toBe("Age 34");
+    expect(contactItems({ ...basics, showAge: true }, today).at(-1)).toEqual({ text: "Age 34", href: null });
     expect(contactItems({ ...basics, showAge: true, dob: "" }, today)).toHaveLength(5);
   });
 
   it("skips what's empty", () => {
-    expect(contactItems({ ...basics, phone: " ", city: "", website: "" }, today)).toEqual([
-      "jane.doe@example.com",
-      "Netherlands",
-      "linkedin.com/in/janedoe-example",
-    ]);
+    expect(texts(contactItems({ ...basics, phone: " ", city: "", links: basics.links.filter((link) => link.label !== "Website") }, today))).toEqual(["jane.doe@example.com", "Netherlands", "LinkedIn"]);
   });
 });
 
@@ -64,9 +79,44 @@ describe("resumeContent", () => {
     });
   });
 
+  it("lists each role's and project's skills unless told not to (E36-3)", () => {
+    expect(resumeContent(profile).experience[0].skills.length).toBeGreaterThan(0);
+    expect(resumeContent(profile).projects[0].skills.length).toBeGreaterThan(0);
+    const without = resumeContent(profile, { entrySkills: false });
+    expect(without.experience.every((role) => role.skills.length === 0)).toBe(true);
+    expect(without.projects.every((project) => project.skills.length === 0)).toBe(true);
+    // The Skills section is another matter.
+    expect(without.skills).toBe(resumeContent(profile).skills);
+  });
+
+  it("shows the skills a resume chose for an entry, in its order, and all of them where it chose none (E36-6)", () => {
+    const [role] = profile.experience;
+    const [first, second, ...rest] = role.skillIds;
+    const name = (id: string) => profile.skills.find((skill) => skill.id === id)!.name;
+    const chosen = resumeContent(profile, { skillsOf: { [`experience:${role.id}`]: [second, first, "gone", second] } });
+    // Its choice, without what the entry no longer has, each once.
+    expect(chosen.experience[0].skills).toEqual([name(second), name(first)]);
+    expect(rest.length).toBeGreaterThan(0);
+    // The others, and the projects, show what the profile links to them.
+    expect(chosen.experience[1].skills).toEqual(resumeContent(profile).experience[1].skills);
+    expect(chosen.projects[0].skills).toEqual(resumeContent(profile).projects[0].skills);
+    // None chosen is a line without skills, which isn't drawn.
+    expect(resumeContent(profile, { skillsOf: { [`experience:${role.id}`]: [] } }).experience[0].skills).toEqual([]);
+    // And the switch for every line still wins.
+    expect(resumeContent(profile, { entrySkills: false, skillsOf: { [`experience:${role.id}`]: [first] } }).experience[0].skills).toEqual([]);
+  });
+
+  it("gives each language its level and how far along the scale it is (E35-5)", () => {
+    expect(resumeContent(profile).languageLevels).toEqual([
+      { name: "Dutch", level: "Native", share: 5 },
+      { name: "English", level: "Fluent (C2)", share: 5 },
+      { name: "German", level: "Intermediate (B1)", share: 2 },
+    ]);
+  });
+
   it("leaves an empty profile empty, apart from a placeholder name", () => {
     const empty: ProfileData = {
-      basics: { ...profile.basics, ...Object.fromEntries(Object.keys(profile.basics).map((key) => [key, ""])), showAge: false },
+      basics: { ...profile.basics, ...Object.fromEntries(Object.keys(profile.basics).map((key) => [key, ""])), showAge: false, links: [] },
       skills: [],
       languages: [],
       experience: [],
@@ -94,6 +144,7 @@ describe("resumeContent", () => {
       publications: [],
       skills: "",
       languages: "",
+      languageLevels: [],
       references: [],
     });
   });

@@ -24,13 +24,13 @@ function renderPicker(activeId = "editorial") {
 }
 
 describe("ThemePicker", () => {
-  it("shows the twelve built-in themes as buttons named after them, the active one in use (RES-2)", () => {
+  it("shows the sixteen built-in themes as buttons named after them, the active one in use (RES-2)", () => {
     renderPicker();
     expect(screen.getByRole("button", { name: "Editorial theme, in use" })).toBeInTheDocument();
-    for (const name of ["Classic", "Modern", "Minimal", "Technical", "Ledger", "Signal", "Studio", "Chronicle", "Folio", "Console", "Atlas"]) {
+    for (const name of ["Classic", "Modern", "Minimal", "Technical", "Ledger", "Signal", "Studio", "Chronicle", "Folio", "Console", "Atlas", "Poster", "Halo", "Spine", "Sorbet"]) {
       expect(screen.getByRole("button", { name: `${name} theme` })).toBeInTheDocument();
     }
-    expect(screen.getAllByText("Jane Doe")).toHaveLength(12);
+    expect(screen.getAllByText("Jane Doe")).toHaveLength(16);
   });
 
   it("sketches a banner theme's name on its accent, in the color that reads on it", () => {
@@ -39,6 +39,25 @@ describe("ThemePicker", () => {
     const name = within(signal).getByText("Jane Doe");
     expect(name).toHaveStyle({ color: "#ffffff" });
     expect(name.parentElement).toHaveStyle({ backgroundColor: "#1f3a5f" });
+  });
+
+  it("sketches a theme's page colour, large name, dark panel and edge bar (E35-8)", () => {
+    renderPicker();
+    const sketch = (name: string) => screen.getByRole("button", { name: `${name} theme` }).firstElementChild as HTMLElement;
+    // Poster: the page fades down, the name is large, and the sidebar is a dark panel.
+    expect(sketch("Poster").style.background).toMatch(/^linear-gradient\(180deg/);
+    expect(within(sketch("Poster")).getByText("Jane Doe").className).toMatch(/font-extrabold/);
+    expect(within(sketch("Poster")).getByText("Jane Doe").className).not.toMatch(/uppercase/);
+    expect(sketch("Poster").innerHTML).toContain("rgb(29, 28, 26)");
+    // Halo: a flat tint, and capitals.
+    expect(sketch("Halo").style.background).toMatch(/^rgb\(/);
+    expect(within(sketch("Halo")).getByText("Jane Doe").className).toMatch(/uppercase/);
+    // Spine: a white page with the accent's bar down its edge.
+    expect(sketch("Spine").style.background).toBe("");
+    expect(sketch("Spine").firstElementChild).toHaveStyle({ backgroundColor: "#2a43d1" });
+    // A theme from before draws as it did.
+    expect(sketch("Classic").style.background).toBe("");
+    expect(within(sketch("Classic")).getByText("Jane Doe").className).toMatch(/font-medium/);
   });
 
   it("lists your own themes (RES-4)", () => {

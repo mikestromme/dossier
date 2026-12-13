@@ -32,7 +32,7 @@ test("a run through the app", async ({ page }) => {
 
   // The board: a card from Sent to Screening.
   await page.getByRole("link", { name: "Applications", exact: true }).click();
-  await expect(page.getByText("Kestrel Maps")).toBeVisible();
+  await expect(page.getByText("Kestrel Maps", { exact: true })).toBeVisible();
   await linger(page);
   const card = column(page, "Sent").locator("li", { hasText: "Kestrel Maps" });
   const from = (await card.boundingBox())!;
